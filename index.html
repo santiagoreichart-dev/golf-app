@@ -1,0 +1,2016 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+  <meta name="apple-mobile-web-app-capable" content="yes"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-title" content="Golf Tracker"/>
+  <meta name="theme-color" content="#080d08"/>
+  <title>⛳ Golf Tracker</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+    html,body{height:100%;background:#080d08;font-family:'Trebuchet MS',Tahoma,sans-serif;overscroll-behavior:none;color:#dfeadf}
+    input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+    input[type=number]{-moz-appearance:textfield}
+    ::-webkit-scrollbar{width:4px}
+    ::-webkit-scrollbar-thumb{background:rgba(74,222,128,0.2);border-radius:2px}
+    .leaflet-container{background:#0a140a!important}
+    .leaflet-tooltip{background:rgba(8,13,8,0.9)!important;border:1px solid rgba(74,222,128,0.3)!important;color:#4ade80!important;font-size:10px!important;padding:2px 5px!important;box-shadow:none!important}
+    button,input,textarea{font-family:inherit}
+  </style>
+</head>
+<body>
+<div id="app"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script type="module">
+import { h, render } from 'https://esm.sh/preact@10.19.3';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'https://esm.sh/preact@10.19.3/hooks';
+import htm from 'https://esm.sh/htm@3.1.1';
+const html = htm.bind(h);
+
+// ── Storage ───────────────────────────────────────────────────────────────────
+const KEY = 'golf-rounds-v4';
+const loadRounds = () => { try { const v=localStorage.getItem(KEY); return v?JSON.parse(v):[]; } catch { return []; } };
+const saveRounds = d => { try { localStorage.setItem(KEY,JSON.stringify(d)); } catch {} };
+
+// ── Colors ────────────────────────────────────────────────────────────────────
+const C = {
+  bg:'#080d08', surface:'#0d160d', border:'rgba(255,255,255,0.07)',
+  green:'#4ade80', greenDim:'rgba(74,222,128,0.12)',
+  gold:'#fbbf24', blue:'#60a5fa', red:'#f87171',
+  purple:'#c084fc', orange:'#fb923c', text:'#dfeadf', muted:'#556655', label:'#7a9a7a'
+};
+
+// ── Utils ─────────────────────────────────────────────────────────────────────
+const num   = v => (v===''||v===null||v===undefined) ? null : parseFloat(v);
+const avg   = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : null;
+const pct   = (v,d=1) => v===null ? null : (v*100).toFixed(d)+'%';
+const fmt   = (v,d=1) => v===null ? '—' : typeof v==='number' ? v.toFixed(d) : v;
+const sgFmt = v => v===null||v===undefined ? '—' : (v>=0?'+':'')+v.toFixed(2);
+const sgCol = v => v===null||v===undefined ? C.muted : v>0.05 ? C.green : v<-0.05 ? C.red : C.gold;
+
+// ── Expected Strokes Tables by Handicap ───────────────────────────────────────
+// Source: Broadie "Every Shot Counts" (scratch) + derived hcp adjustments
+// hcp 5/10/15/20 scaled from Broadie using empirical stroke distributions
+// Distances in yards; Green in feet
+const HCP_TABLES = {
+  scratch: {
+    T:  [[100,2.90],[125,2.96],[150,3.02],[175,3.11],[200,3.19],[225,3.28],[250,3.36],[275,3.44],[300,3.52],[350,3.66],[400,3.80],[450,3.93],[500,4.05],[550,4.15],[600,4.24]],
+    F:  [[10,2.10],[20,2.20],[30,2.34],[40,2.48],[50,2.60],[60,2.70],[75,2.80],[100,2.92],[125,2.99],[150,3.06],[175,3.16],[200,3.24],[225,3.33],[250,3.41],[275,3.50],[300,3.58]],
+    R:  [[10,2.28],[20,2.40],[30,2.54],[40,2.68],[50,2.80],[60,2.91],[75,3.02],[100,3.18],[125,3.28],[150,3.38],[175,3.48],[200,3.57],[225,3.67],[250,3.76],[300,3.93]],
+    B:  [[10,2.50],[20,2.62],[30,2.76],[40,2.90],[50,3.03],[60,3.14],[75,3.27],[100,3.45],[125,3.57],[150,3.70],[175,3.82],[200,3.93]],
+    Rc: [[10,2.80],[20,2.95],[30,3.10],[40,3.24],[50,3.37],[75,3.60],[100,3.80],[150,4.10],[200,4.35],[250,4.55],[300,4.72]],
+    G:  [[1,1.00],[2,1.01],[3,1.05],[4,1.10],[5,1.15],[6,1.20],[7,1.25],[8,1.30],[9,1.35],[10,1.41],[12,1.50],[15,1.60],[20,1.72],[25,1.82],[30,1.94],[40,2.10],[50,2.22],[60,2.33]],
+  },
+  hcp10: {
+    T:  [[100,3.20],[125,3.28],[150,3.36],[175,3.46],[200,3.55],[225,3.64],[250,3.73],[275,3.82],[300,3.91],[350,4.06],[400,4.20],[450,4.33],[500,4.45],[550,4.56],[600,4.66]],
+    F:  [[10,2.35],[20,2.47],[30,2.63],[40,2.78],[50,2.91],[60,3.02],[75,3.14],[100,3.27],[125,3.36],[150,3.44],[175,3.54],[200,3.63],[225,3.73],[250,3.82],[275,3.91],[300,4.00]],
+    R:  [[10,2.58],[20,2.72],[30,2.87],[40,3.02],[50,3.15],[60,3.27],[75,3.40],[100,3.58],[125,3.70],[150,3.81],[175,3.91],[200,4.01],[225,4.11],[250,4.21],[300,4.39]],
+    B:  [[10,2.88],[20,3.02],[30,3.18],[40,3.33],[50,3.47],[60,3.60],[75,3.75],[100,3.95],[125,4.09],[150,4.22],[175,4.35],[200,4.47]],
+    Rc: [[10,3.22],[20,3.39],[30,3.56],[40,3.72],[50,3.87],[75,4.12],[100,4.34],[150,4.67],[200,4.93],[250,5.14],[300,5.32]],
+    G:  [[1,1.01],[2,1.04],[3,1.11],[4,1.20],[5,1.29],[6,1.37],[7,1.44],[8,1.51],[9,1.58],[10,1.65],[12,1.77],[15,1.91],[20,2.07],[25,2.20],[30,2.33],[40,2.52],[50,2.67],[60,2.79]],
+  },
+  // hcp18 = interpolated 0.6×hcp15 + 0.6×hcp20 midpoint (≈ hcp15 + 3/5 of hcp20-hcp15 gap)
+  hcp18: {
+    T:  [[100,3.52],[125,3.62],[150,3.72],[175,3.84],[200,3.95],[225,4.06],[250,4.16],[275,4.26],[300,4.36],[350,4.53],[400,4.69],[450,4.83],[500,4.97],[550,5.09],[600,5.19]],
+    F:  [[10,2.62],[20,2.76],[30,2.94],[40,3.11],[50,3.25],[60,3.38],[75,3.52],[100,3.67],[125,3.76],[150,3.86],[175,3.97],[200,4.07],[225,4.18],[250,4.27],[275,4.37],[300,4.46]],
+    R:  [[10,2.90],[20,3.06],[30,3.24],[40,3.40],[50,3.55],[60,3.68],[75,3.82],[100,4.03],[125,4.17],[150,4.29],[175,4.40],[200,4.51],[225,4.62],[250,4.72],[300,4.92]],
+    B:  [[10,3.27],[20,3.44],[30,3.62],[40,3.79],[50,3.95],[60,4.10],[75,4.27],[100,4.49],[125,4.64],[150,4.79],[175,4.93],[200,5.06]],
+    Rc: [[10,3.68],[20,3.87],[30,4.06],[40,4.24],[50,4.41],[75,4.69],[100,4.93],[150,5.31],[200,5.60],[250,5.83],[300,6.03]],
+    G:  [[1,1.03],[2,1.08],[3,1.19],[4,1.31],[5,1.42],[6,1.53],[7,1.62],[8,1.71],[9,1.79],[10,1.87],[12,2.02],[15,2.20],[20,2.39],[25,2.55],[30,2.70],[40,2.93],[50,3.11],[60,3.25]],
+  },
+};
+
+const HCP_LABELS = {scratch:'Scratch',hcp10:'Hcp 10',hcp18:'Hcp 18'};
+
+// Global benchmark state (module-level so all components share it)
+let _sgBenchmark = 'hcp10';
+const getBenchmark = () => _sgBenchmark;
+const setBenchmark = (v) => { _sgBenchmark = v; };
+
+function getExp(lie, dist, benchmark) {
+  const tbl = HCP_TABLES[benchmark||_sgBenchmark];
+  const t = tbl ? tbl[lie] : null; if (!t) return null;
+  if (dist <= 0) return 0;
+  if (dist <= t[0][0]) return t[0][1];
+  if (dist >= t[t.length-1][0]) return t[t.length-1][1];
+  for (let i=1; i<t.length; i++) {
+    if (dist <= t[i][0]) {
+      const [d0,e0]=t[i-1],[d1,e1]=t[i];
+      return e0+(e1-e0)*(dist-d0)/(d1-d0);
+    }
+  }
+  return null;
+}
+
+function sgCat(lie, distYds) {
+  if (lie==='G')  return 'putting';
+  if (lie==='T')  return 'ott';
+  if (lie==='B' && distYds<30) return 'bunker';
+  if (distYds<30) return 'atg';
+  if (distYds>=150) return 'app150p';
+  return 'app150m';
+}
+
+function calcSGHole(shots, benchmark) {
+  if (!shots||shots.length<1) return null;
+  const realShots = shots.filter(s=>s.lie!=='P');
+  if (!realShots.length) return null;
+  const r={total:0,ott:0,app150p:0,app150m:0,atg:0,bunker:0,putting:0};
+  let hasAny=false;
+  for (let i=0;i<realShots.length;i++) {
+    const s=realShots[i];
+    const db=num(s.dist); if (db===null||!s.lie) continue;
+    const eb=getExp(s.lie,db,benchmark); if(eb===null) continue;
+    let sg;
+    if(s.penalty){
+      // Penalty attached: ball returns to same spot + 1 stroke penalty consumed.
+      // This shot costs 2 strokes (the swing + the penalty) with no position gain.
+      // SG = E(before) - E(before) - 2 = -2
+      sg = -2;
+    } else {
+      const after=realShots[i+1];
+      const da=after?num(after.dist):0;
+      const la=after?after.lie:'hole';
+      const ea=la==='hole'?0:getExp(la,da,benchmark);
+      if(ea===null) continue;
+      sg=eb-ea-1;
+    }
+    const cat=sgCat(s.lie,db);
+    r[cat]=(r[cat]||0)+sg; r.total+=sg; hasAny=true;
+  }
+  if (!hasAny) return null;
+  Object.keys(r).forEach(k=>{ r[k]=Math.round(r[k]*100)/100; });
+  return r;
+}
+
+function calcSGRound(holes, benchmark) {
+  const cats=['total','ott','app150p','app150m','atg','bunker','putting'];
+  const agg=Object.fromEntries(cats.map(k=>[k,0]));
+  let count=0;
+  holes.forEach(h=>{
+    const sg=calcSGHole(h.shots||[], benchmark); if(!sg) return;
+    count++; cats.forEach(k=>{ agg[k]+=(sg[k]||0); });
+  });
+  if (!count) return null;
+  cats.forEach(k=>{ agg[k]=Math.round(agg[k]*100)/100; });
+  return {...agg,holesPlayed:count};
+}
+
+// ── Derive hole fields from shot data ─────────────────────────────────────────
+// Called whenever shots change; updates yards, score, putts, recovery_shot
+function deriveFromShots(hole) {
+  const shots = hole.shots || [];
+  const real = shots.filter(s => s.lie !== 'P');
+  const standalonePens = shots.filter(s => s.lie === 'P').length;
+  const attachedPens = real.filter(s => s.penalty).length;
+  const penalties = standalonePens + attachedPens;
+  const firstReal = real[0];
+  const yards = (firstReal && firstReal.dist !== '') ? String(Math.round(parseFloat(firstReal.dist))) : hole.yards;
+  // score = real shots + standalone penalty shots + attached penalties
+  const score = shots.length > 0 ? String(real.length + standalonePens + attachedPens) : hole.score;
+  const putts = real.filter(s => s.lie === 'G').length;
+  const hasRecovery = real.some(s => s.lie === 'Rc');
+  const chipShotsArr = real.filter(s => {
+    const d = num(s.dist);
+    return s.lie !== 'T' && s.lie !== 'G' && s.lie !== 'P' && d !== null && d < 30 && s.lie !== 'B';
+  });
+  const chip_shots = chipShotsArr.length > 0 ? String(chipShotsArr.length) : hole.chip_shots;
+  const bunkerShotsArr = real.filter(s => s.lie === 'B');
+  const bunker_shots = bunkerShotsArr.length > 0 ? String(bunkerShotsArr.length) : hole.bunker_shots;
+  const updates = {};
+  if (shots.length > 0) {
+    updates.score = score;
+    updates.putts = String(putts);
+    if (yards) updates.yards = yards;
+    if (hasRecovery) updates.recovery_shot = '';
+    if (chipShotsArr.length > 0) updates.chip_shots = chip_shots;
+    if (bunkerShotsArr.length > 0) updates.bunker_shots = bunker_shots;
+  }
+  return {...hole, ...updates};
+}
+
+// ── Traditional metrics ───────────────────────────────────────────────────────
+function calcMetrics(holes) {
+  const scoreOf=x=>{
+    const fromShots=(x.shots||[]).filter(s=>s.lie!=='P').length + (x.shots||[]).filter(s=>s.penalty).length;
+    const raw=(x.shots||[]).length;
+    return raw>0?raw:(num(x.score)!==null?num(x.score):null);
+  };
+  const h=holes.filter(x=>scoreOf(x)!==null);
+  if (!h.length) return null;
+
+  const totalScore=h.reduce((a,x)=>a+(scoreOf(x)||0),0);
+  const totalPar=h.reduce((a,x)=>a+(num(x.par)||0),0);
+
+  // Green Light (manual field still present)
+  const glH=h.filter(x=>num(x.green_light)!==null),glMade=glH.filter(x=>num(x.green_light)===1).length;
+
+  // Putts from shots lie=G
+  const puttsPerHole_arr=h.map(x=>{
+    const fromShots=(x.shots||[]).filter(s=>s.lie==='G').length;
+    return fromShots>0?fromShots:(num(x.putts)||0);
+  });
+  const totalPutts=puttsPerHole_arr.reduce((a,b)=>a+b,0);
+
+  // Penalties
+  const tP=h.reduce((a,x)=>{
+    const attached=(x.shots||[]).filter(s=>s.lie!=='P'&&s.penalty).length;
+    const standalone=(x.shots||[]).filter(s=>s.lie==='P').length;
+    return a+attached+standalone+(attached+standalone===0?(num(x.penalties)||0):0);
+  },0);
+
+  // Putt buckets (feet from shots lie=G)
+  const bktFt=(mn,mx)=>{
+    const attempts=h.flatMap(x=>{
+      const s=x.shots||[];
+      const realShots=s.filter(sh=>sh.lie!=='P');
+      return realShots.filter(sh=>sh.lie==='G').map((sh,gi,arr)=>{
+        const d=parseFloat(sh.dist);
+        if(isNaN(d)||d<mn||(mx!==null&&d>=mx))return null;
+        const made=(realShots.indexOf(sh)===realShots.length-1)?1:0;
+        return{d,made};
+      }).filter(Boolean);
+    });
+    return{attempts:attempts.length,made:attempts.filter(p=>p.made===1).length,pct:attempts.length?attempts.filter(p=>p.made===1).length/attempts.length:null};
+  };
+
+  // ── New hole metrics (from calcHoleMetrics per hole) ──────────────────────
+  const hms=h.map(x=>calcHoleMetrics(x)).filter(Boolean);
+  const boolAvg=key=>{
+    const vals=hms.filter(m=>m[key]!==null).map(m=>m[key]?1:0);
+    return vals.length?{pct:vals.reduce((a,b)=>a+b,0)/vals.length,n:vals.length,yes:vals.filter(v=>v).length}:null;
+  };
+  const szStat=boolAvg('scoringZone');
+  const ghStat=boolAvg('greenHit');
+  const ghSzStat=boolAvg('ghSz');
+  const pirStat=boolAvg('puttInReg');
+  const szgStat=boolAvg('szGoal');
+
+  // GIR derived from shots (green hit = greenHit metric)
+  const girH=hms.filter(m=>m.greenHit!==null);
+  const girMade=girH.filter(m=>m.greenHit).length;
+
+  // ── Green Hit % by yardage band ───────────────────────────────────────────
+  // For each shot with to_green=true, bucket by dist, check if next shot lie=G
+  const GH_BANDS=[
+    {label:'+175 yds', min:175, max:Infinity},
+    {label:'+150 yds', min:150, max:175},
+    {label:'+125 yds', min:125, max:150},
+    {label:'+100 yds', min:100, max:125},
+    {label:'+75 yds',  min:75,  max:100},
+    {label:'+50 yds',  min:50,  max:75},
+    {label:'+25 yds',  min:25,  max:50},
+    {label:'<25 yds',  min:0,   max:25},
+  ];
+  const ghBands=GH_BANDS.map(band=>{
+    const attempts=[];
+    h.forEach(x=>{
+      const shots=(x.shots||[]).filter(s=>s.lie!=='P');
+      shots.forEach((s,i)=>{
+        if(!s.to_green) return;
+        const d=num(s.dist); if(d===null) return;
+        if(d<band.min||d>=band.max) return;
+        const hit=shots[i+1]?.lie==='G'?1:0;
+        attempts.push(hit);
+      });
+    });
+    return{...band,attempts:attempts.length,hits:attempts.filter(v=>v).length,pct:attempts.length?attempts.filter(v=>v).length/attempts.length:null};
+  });
+
+  // ── Proximity after to_green shots (yds) ─────────────────────────────────
+  // Average dist of next shot after to_green=true (converted to yds: feet/3)
+  // If next shot is on green (lie=G), dist is in feet → /3 = yds
+  // If miss, next shot dist is already in yds
+  const proxBands=GH_BANDS.map(band=>{
+    const dists=[];
+    h.forEach(x=>{
+      const shots=(x.shots||[]).filter(s=>s.lie!=='P');
+      shots.forEach((s,i)=>{
+        if(!s.to_green) return;
+        const d=num(s.dist); if(d===null) return;
+        if(d<band.min||d>=band.max) return;
+        const next=shots[i+1];
+        if(!next) return;
+        const nd=num(next.dist); if(nd===null) return;
+        // if next shot is on green, dist is in feet → convert to yds (/3)
+        const yds=next.lie==='G'?nd/3:nd;
+        dists.push(yds);
+      });
+    });
+    const avgProx=dists.length?dists.reduce((a,b)=>a+b,0)/dists.length:null;
+    return{...band,proxN:dists.length,avgProx:avgProx!==null?Math.round(avgProx*10)/10:null};
+  });
+
+  return{
+    holesPlayed:h.length,totalScore,totalPar,scoreToPar:totalScore-totalPar,
+    totalPutts,puttsPerHole:totalPutts/h.length,
+    girPct:girH.length?girMade/girH.length:null,girMade,girTotal:girH.length,
+    glPct:glH.length?glMade/glH.length:null,glMade,glTotal:glH.length,
+    p20:bktFt(20,null),p10:bktFt(10,20),p6:bktFt(6,10),p3:bktFt(3,6),p1:bktFt(0,3),
+    puttSrcShots:true,totPen:tP,
+    // new hole metrics
+    szStat,ghStat,ghSzStat,pirStat,szgStat,
+    ghBands,proxBands,
+  };
+}
+
+// ── Club & direction constants ────────────────────────────────────────────────
+const CLUBS = ['Dr','3W','5W','3Hy','4Hy','4i','5i','6i','7i','8i','9i','PW','GW','SW','LW','P'];
+const SHOT_QUALITY = [
+  {code:'good', label:'👍 Good',  col:'#4ade80'},
+  {code:'mid',  label:'😐 Mid',   col:'#fbbf24'},
+  {code:'bad',  label:'👎 Bad',   col:'#f87171'},
+];
+const DIRS = [
+  {code:'LL', label:'« Izq',  col:'#f87171'},
+  {code:'L',  label:'← Izq',  col:'#fb923c'},
+  {code:'C',  label:'Centro', col:'#4ade80'},
+  {code:'R',  label:'Der →',  col:'#fb923c'},
+  {code:'RR', label:'Der »',  col:'#f87171'},
+];
+
+// ── Club distance stats ───────────────────────────────────────────────────────
+function calcClubStats(holes) {
+  const byClub = {};
+  holes.forEach(h => {
+    (h.shots||[]).forEach(s => {
+      if (!s.club || !s.carry || s.carry === '' || s.lie === 'P') return;
+      const c = parseFloat(s.carry);
+      if (isNaN(c) || c <= 0) return;
+      if (!byClub[s.club]) byClub[s.club] = [];
+      byClub[s.club].push(c);
+    });
+  });
+  // Return ordered by CLUBS list, only those with data
+  return CLUBS.filter(c => byClub[c] && byClub[c].length > 0).map(c => {
+    const vals = byClub[c];
+    const avg = Math.round(vals.reduce((a,b)=>a+b,0)/vals.length);
+    const max = Math.max(...vals);
+    const min = Math.min(...vals);
+    return {club:c, avg, max, min, n:vals.length};
+  });
+}
+
+// ── Default data ──────────────────────────────────────────────────────────────
+const defHole=n=>({
+  hole:n,par:'',yards:'',score:'',putts:'',putt_list:[],
+  green_light:'',app_over150:'',app_under150:'',
+  chip:'',chip_shots:'',putt_after_chip:'',
+  bunker:'',bunker_shots:'',putt_after_bunker:'',
+  penalties:'',putt_after_app:'',recovery_shot:'',
+  near_gir:'',scramble_opp:'',scramble:'',
+  shots:[]
+});
+const defRound=()=>({id:null,date:new Date().toISOString().slice(0,10),course:'',holes:18,tee:'',holeData:[]});
+
+// ── Shared UI ─────────────────────────────────────────────────────────────────
+const Lbl=({children})=>html`<div style=${{fontSize:10,letterSpacing:2,textTransform:'uppercase',color:C.label,marginBottom:5,fontFamily:'monospace'}}>${children}</div>`;
+const Sec=({title,children})=>html`<div style=${{marginBottom:18}}>
+  <div style=${{fontSize:10,letterSpacing:3,textTransform:'uppercase',color:C.green,opacity:0.6,marginBottom:10,fontFamily:'monospace',borderBottom:'1px solid '+C.greenDim,paddingBottom:6}}>${title}</div>
+  ${children}
+</div>`;
+const iStyle=(x={})=>({background:'rgba(255,255,255,0.04)',border:'1px solid '+C.border,borderRadius:8,color:C.text,fontSize:15,padding:'10px 12px',width:'100%',outline:'none',boxSizing:'border-box',fontFamily:'inherit',...x});
+function NIn({value,onChange,placeholder,min,max}){return html`<input type=number inputmode=numeric value=${value} onInput=${e=>onChange(e.target.value)} placeholder=${placeholder} min=${min} max=${max} style=${iStyle()}/>`;};
+function BB({value,onChange,label0='No',label1='Sí'}){
+  return html`<div style=${{display:'flex',gap:6}}>
+    ${[['','—'],[0,label0],[1,label1]].map(([v,lbl])=>{
+      const s=String(v)===String(value);
+      return html`<button key=${String(v)} onClick=${()=>onChange(s?'':String(v))} style=${{
+        flex:1,padding:'9px 4px',borderRadius:8,cursor:'pointer',fontSize:12,fontWeight:s?700:400,
+        background:s?(v===1?C.green:v===0?'rgba(248,113,113,0.2)':'rgba(255,255,255,0.08)'):'rgba(255,255,255,0.03)',
+        color:s?(v===1?'#0a0e0a':v===0?C.red:C.muted):C.muted,
+        border:'1px solid '+(s?(v===1?C.green:v===0?C.red:C.border):C.border),transition:'all 0.15s'
+      }}>${lbl}</button>`;
+    })}
+  </div>`;
+}
+function Card({label,value,sub,accent=C.green,icon,nsub}){
+  return html`<div style=${{background:'rgba(255,255,255,0.03)',border:'1px solid '+C.border,borderRadius:14,padding:'14px 16px',position:'relative',overflow:'hidden'}}>
+    ${icon&&html`<div style=${{position:'absolute',top:10,right:12,fontSize:18,opacity:0.15}}>${icon}</div>`}
+    <div style=${{fontSize:10,letterSpacing:2,textTransform:'uppercase',color:C.label,marginBottom:5,fontFamily:'monospace'}}>${label}</div>
+    <div style=${{fontSize:24,fontWeight:700,color:accent,fontFamily:'Georgia,serif',lineHeight:1}}>${value??'—'}</div>
+    ${nsub&&html`<div style=${{fontSize:11,color:C.muted,marginTop:3,fontFamily:'monospace'}}>${nsub}</div>`}
+    ${sub&&html`<div style=${{fontSize:11,color:C.muted,marginTop:2}}>${sub}</div>`}
+  </div>`;
+}
+function SGCard({label,value,sub}){
+  return html`<div style=${{background:'rgba(255,255,255,0.03)',border:'1px solid '+C.border,borderRadius:14,padding:'14px 16px'}}>
+    <div style=${{fontSize:10,letterSpacing:2,textTransform:'uppercase',color:C.label,marginBottom:5,fontFamily:'monospace'}}>${label}</div>
+    <div style=${{fontSize:24,fontWeight:700,color:sgCol(value),fontFamily:'Georgia,serif',lineHeight:1}}>${sgFmt(value)}</div>
+    ${sub&&html`<div style=${{fontSize:11,color:C.muted,marginTop:3}}>${sub}</div>`}
+  </div>`;
+}
+
+// ── SGTab ─────────────────────────────────────────────────────────────────────
+const LIES=[
+  {code:'T', label:'Tee',       col:C.blue},
+  {code:'F', label:'Fairway',   col:C.green},
+  {code:'R', label:'Rough',     col:C.gold},
+  {code:'B', label:'Bunker',    col:C.orange},
+  {code:'Rc',label:'Recovery',  col:C.red},
+  {code:'G', label:'Green',     col:C.purple},
+  {code:'P', label:'Penalidad', col:'#e879f9'},
+];
+
+// ── calcHoleMetrics: derive new boolean metrics from shot data ────────────────
+function calcHoleMetrics(hole) {
+  const shots = (hole.shots || []).filter(s => s.lie !== 'P');
+  const par = num(hole.par);
+  if (!shots.length || par === null) return null;
+
+  // ── Scoring Zone 100 yds ──────────────────────────────────────────────────
+  // Reached scoring zone if: on shot number <= par-1, the shot dist < 100
+  // OR if we reached the green on shot <= par-1 (to_green=true and next lie=G)
+  let szIdx = null;
+  for (let i = 0; i < shots.length; i++) {
+    const shotNum = i + 1;
+    if (shotNum > par - 1) break;
+    const d = num(shots[i].dist);
+    // Reached green on this shot
+    if (shots[i].to_green && shots[i+1]?.lie === 'G') {
+      szIdx = i; break;
+    }
+    // Within 100 yards
+    if (d !== null && d < 100) {
+      szIdx = i; break;
+    }
+  }
+  const scoringZone = szIdx !== null;
+
+  // ── Green Hit ─────────────────────────────────────────────────────────────
+  let greenHit = false;
+  for (let i = 0; i < shots.length - 1; i++) {
+    if (shots[i].to_green) {
+      greenHit = shots[i + 1]?.lie === 'G';
+      break;
+    }
+  }
+
+  // ── Green Hit Inside Scoring Zone ─────────────────────────────────────────
+  let ghSz = false;
+  const firstGreenAttempt = shots.findIndex(s => s.to_green);
+  if (firstGreenAttempt >= 0) {
+    const nextLie = shots[firstGreenAttempt + 1]?.lie;
+    if (nextLie === 'G') {
+      ghSz = true;
+    } else {
+      for (let i = firstGreenAttempt + 1; i < shots.length - 1; i++) {
+        if (shots[i].to_green) {
+          const d = num(shots[i].dist);
+          if (d !== null && d < 100 && shots[i + 1]?.lie === 'G') ghSz = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // ── Putt In Regulation ────────────────────────────────────────────────────
+  const puttsOnGreen = shots.filter(s => s.lie === 'G').length;
+  const puttInReg = puttsOnGreen > 0 && puttsOnGreen <= 2;
+
+  // ── Scoring Zone Goal ─────────────────────────────────────────────────────
+  // Count shots within <100 yds. Each shot with s.penalty=true counts as 2.
+  // If total <= 3 → Yes.
+  let szGoal = null;
+  if (scoringZone) {
+    const shotsUnder100 = shots.reduce((acc, s) => {
+      const d = num(s.dist);
+      if (d !== null && d < 100) return acc + 1 + (s.penalty ? 1 : 0);
+      return acc;
+    }, 0);
+    szGoal = shotsUnder100 <= 3;
+  }
+
+  return { scoringZone, greenHit, ghSz, puttInReg, szGoal };
+}
+
+function SGTab({hole,onChange,benchmark}){
+  const shots=hole.shots||[];
+  const sg=useMemo(()=>calcSGHole(shots,benchmark),[JSON.stringify(shots),benchmark]);
+  const realCount=shots.filter(s=>s.lie!=='P').length;
+  const penCount=shots.filter(s=>s.lie==='P').length;
+
+  const applyChange = (updated) => onChange(deriveFromShots(updated));
+  const add=()=>applyChange({...hole,shots:[...shots,{lie:'',dist:''}]});
+  const addPen=()=>applyChange({...hole,shots:[...shots,{lie:'P',dist:''}]});
+  const rem=i=>applyChange({...hole,shots:shots.filter((_,j)=>j!==i)});
+  const upd=(i,f,v)=>applyChange({...hole,shots:shots.map((s,j)=>j===i?{...s,[f]:v}:s)});
+
+  return html`<div style=${{display:'flex',flexDirection:'column',gap:14,paddingBottom:8}}>
+
+    ${sg?html`
+      <div style=${{background:'rgba(255,255,255,0.02)',border:'1px solid '+C.border,borderRadius:14,padding:'12px 14px'}}>
+        <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase',borderBottom:'1px solid '+C.greenDim,paddingBottom:6}}>SG este hoyo vs scratch</div>
+        <div style=${{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:6,marginBottom:8}}>
+          ${[{k:'total',l:'Total'},{k:'ott',l:'Off Tee'},{k:'app150p',l:'App +150'},{k:'app150m',l:'App −150'}].map(({k,l})=>html`
+            <div key=${k} style=${{textAlign:'center',padding:'8px 4px',background:'rgba(255,255,255,0.02)',borderRadius:8,border:'1px solid '+C.border}}>
+              <div style=${{fontSize:9,color:C.muted,fontFamily:'monospace',letterSpacing:1,marginBottom:3}}>${l}</div>
+              <div style=${{fontSize:16,fontWeight:700,color:sgCol(sg[k]),fontFamily:'Georgia,serif'}}>${sgFmt(sg[k])}</div>
+            </div>
+          `)}
+        </div>
+        <div style=${{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:6}}>
+          ${[{k:'atg',l:'Around G.'},{k:'bunker',l:'Bunker'},{k:'putting',l:'Putting'}].map(({k,l})=>html`
+            <div key=${k} style=${{textAlign:'center',padding:'8px 4px',background:'rgba(255,255,255,0.02)',borderRadius:8,border:'1px solid '+C.border}}>
+              <div style=${{fontSize:9,color:C.muted,fontFamily:'monospace',letterSpacing:1,marginBottom:3}}>${l}</div>
+              <div style=${{fontSize:16,fontWeight:700,color:sgCol(sg[k]),fontFamily:'Georgia,serif'}}>${sgFmt(sg[k])}</div>
+            </div>
+          `)}
+        </div>
+      </div>
+    `:html`
+      <div style=${{background:'rgba(255,255,255,0.02)',border:'1px dashed '+C.border,borderRadius:12,padding:'14px',textAlign:'center',fontSize:12,color:C.muted,lineHeight:1.7}}>
+        Cargá los golpes para ver Strokes Gained.<br/>
+        <span style=${{fontSize:11,opacity:0.7}}>Último golpe = el que entra al hoyo</span>
+      </div>
+    `}
+
+    <div>
+      <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
+        <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,fontFamily:'monospace',textTransform:'uppercase'}}>
+          Golpes — ${realCount} jugados${penCount>0?' + '+penCount+' pen.':''}
+        </div>
+        <div style=${{display:'flex',gap:6}}>
+          <button onClick=${addPen} style=${{background:'rgba(232,121,249,0.15)',color:'#e879f9',border:'1px solid rgba(232,121,249,0.3)',borderRadius:8,padding:'7px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>+ Pen.</button>
+          <button onClick=${add} style=${{background:C.green,color:'#080d08',border:'none',borderRadius:8,padding:'7px 16px',fontSize:12,fontWeight:700,cursor:'pointer'}}>+ Golpe</button>
+        </div>
+      </div>
+
+      <div style=${{display:'flex',flexDirection:'column',gap:10}}>
+        ${shots.map((s,i)=>{
+          const isPen = s.lie === 'P';
+          // For SG: skip penalty shots in "last real shot" determination
+          const nonPenAfter = shots.slice(i+1).find(x=>x.lie!=='P');
+          const isLast = !isPen && !shots.slice(i+1).some(x=>x.lie!=='P');
+          const distLabel=s.lie==='G'?'pies':'yardas';
+          const exp=(!isPen&&s.lie&&s.dist!=='')?getExp(s.lie,parseFloat(s.dist),benchmark):null;
+          let shotSG=null;
+          if(!isPen&&s.lie&&s.dist!==''){
+            const eb=getExp(s.lie,parseFloat(s.dist),benchmark);
+            if(s.penalty){
+              shotSG=-2;
+            } else {
+              const da=nonPenAfter?num(nonPenAfter.dist):0;
+              const la=nonPenAfter?nonPenAfter.lie:'hole';
+              const ea=la==='hole'?0:getExp(la,da,benchmark);
+              if(eb!==null&&ea!==null) shotSG=Math.round((eb-ea-1)*100)/100;
+            }
+          }
+          // Penalty shot card
+          if(isPen) return html`<div key=${i} style=${{
+            background:'rgba(232,121,249,0.05)',border:'1px solid rgba(232,121,249,0.25)',
+            borderRadius:12,padding:'10px 14px',display:'flex',justifyContent:'space-between',alignItems:'center'
+          }}>
+            <div style=${{display:'flex',alignItems:'center',gap:8}}>
+              <div style=${{width:22,height:22,borderRadius:'50%',background:'rgba(232,121,249,0.2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,fontWeight:700,color:'#e879f9'}}>${i+1}</div>
+              <span style=${{fontSize:12,color:'#e879f9',fontFamily:'monospace',fontWeight:700}}>PENALIDAD</span>
+              <span style=${{fontSize:11,color:C.muted}}>+1 al score, sin golpe físico</span>
+            </div>
+            <button onClick=${()=>rem(i)} style=${{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:20,padding:'0 4px',lineHeight:1}}>×</button>
+          </div>`;
+
+          return html`<div key=${i} style=${{
+            background:isLast?'rgba(74,222,128,0.04)':'rgba(255,255,255,0.02)',
+            border:'1px solid '+(isLast?'rgba(74,222,128,0.18)':C.border),
+            borderRadius:12,padding:'12px 14px'
+          }}>
+            <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
+              <div style=${{display:'flex',alignItems:'center',gap:8}}>
+                <div style=${{width:22,height:22,borderRadius:'50%',background:isLast?C.green:'rgba(255,255,255,0.08)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,fontWeight:700,color:isLast?'#080d08':C.muted}}>${i+1}</div>
+                <span style=${{fontSize:11,color:isLast?C.green:C.muted,fontFamily:'monospace',fontWeight:700}}>${isLast?'ÚLTIMO':'GOLPE '+(i+1)}</span>
+                ${s.penalty&&html`<span style=${{fontSize:10,padding:'2px 7px',borderRadius:10,background:'rgba(232,121,249,0.15)',color:'#e879f9',fontFamily:'monospace',fontWeight:700}}>+PEN</span>`}
+                ${shotSG!==null&&html`<span style=${{fontSize:13,fontWeight:700,color:sgCol(shotSG),fontFamily:'Georgia,serif'}}>${sgFmt(shotSG)}</span>`}
+                ${s.quality&&html`<span style=${{fontSize:10,padding:'2px 7px',borderRadius:10,background:SHOT_QUALITY.find(q=>q.code===s.quality)?.col+'22',color:SHOT_QUALITY.find(q=>q.code===s.quality)?.col,fontFamily:'monospace',fontWeight:700}}>${s.quality.toUpperCase()}</span>`}
+              </div>
+              <button onClick=${()=>rem(i)} style=${{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:20,padding:'0 4px',lineHeight:1}}>×</button>
+            </div>
+            <div style=${{marginBottom:10}}>
+              <${Lbl}>Lie — dónde está la pelota</${Lbl}>
+              <div style=${{display:'flex',flexWrap:'wrap',gap:5}}>
+                ${LIES.filter(l=>l.code!=='P').map(({code,label,col})=>html`<button key=${code} onClick=${()=>upd(i,'lie',s.lie===code?'':code)} style=${{
+                  padding:'7px 11px',borderRadius:8,cursor:'pointer',fontSize:11,fontWeight:s.lie===code?700:400,
+                  background:s.lie===code?col+'22':'rgba(255,255,255,0.03)',
+                  color:s.lie===code?col:C.muted,
+                  border:'1px solid '+(s.lie===code?col:C.border),transition:'all 0.15s'
+                }}>${label}</button>`)}
+              </div>
+            </div>
+            ${s.lie!=='G'&&html`<div style=${{marginBottom:10}}>
+              <${Lbl}>Palo</${Lbl}>
+              <div style=${{display:'flex',flexWrap:'wrap',gap:4}}>
+                ${CLUBS.map(c=>html`<button key=${c} onClick=${()=>upd(i,'club',s.club===c?'':c)} style=${{
+                  padding:'5px 9px',borderRadius:7,cursor:'pointer',fontSize:11,fontWeight:s.club===c?700:400,
+                  background:s.club===c?C.blue+'33':'rgba(255,255,255,0.03)',
+                  color:s.club===c?C.blue:C.muted,
+                  border:'1px solid '+(s.club===c?C.blue:C.border),transition:'all 0.15s'
+                }}>${c}</button>`)}
+              </div>
+            </div>`}
+            ${s.lie!=='G'&&html`<div style=${{marginBottom:10}}>
+              <${Lbl}>Carry del golpe (yardas)</${Lbl}>
+              <input type=number inputmode=numeric value=${s.carry||''}
+                onInput=${e=>upd(i,'carry',e.target.value)}
+                placeholder="180"
+                style=${iStyle()}/>
+            </div>`}
+            ${!isLast&&s.lie!=='G'&&html`<div style=${{marginBottom:10,display:'flex',gap:8,alignItems:'center'}}>
+              <span style=${{fontSize:12,color:C.muted,flex:1}}>¿Tiro al green?</span>
+              <div style=${{display:'flex',gap:5}}>
+                ${[['true','✓ Sí',C.green],['false','✗ No',C.red]].map(([v,lbl,col])=>{
+                  const on=String(s.to_green)===v;
+                  return html`<button key=${v} onClick=${()=>upd(i,'to_green',on?undefined:v==='true')} style=${{
+                    padding:'6px 14px',borderRadius:8,cursor:'pointer',fontSize:12,fontWeight:on?700:400,
+                    background:on?col+'33':'rgba(255,255,255,0.03)',
+                    color:on?col:C.muted,
+                    border:'1px solid '+(on?col:C.border),transition:'all 0.15s'
+                  }}>${lbl}</button>`;
+                })}
+              </div>
+            </div>`}
+            ${!isLast&&html`<div style=${{marginBottom:10,display:'flex',gap:8,alignItems:'center'}}>
+              <span style=${{fontSize:12,color:C.muted,flex:1}}>¿Cayó al agua / OB? <span style=${{fontSize:10,color:'#e879f9'}}>(+1 pen)</span></span>
+              <button onClick=${()=>upd(i,'penalty',!s.penalty)} style=${{
+                padding:'6px 14px',borderRadius:8,cursor:'pointer',fontSize:12,fontWeight:s.penalty?700:400,
+                background:s.penalty?'rgba(232,121,249,0.2)':'rgba(255,255,255,0.03)',
+                color:s.penalty?'#e879f9':C.muted,
+                border:'1px solid '+(s.penalty?'rgba(232,121,249,0.5)':C.border),transition:'all 0.15s'
+              }}>${s.penalty?'✓ Penalidad':'+ Penalidad'}</button>
+            </div>`}
+            <div style=${{marginBottom:2}}>
+              <${Lbl}>Calidad del golpe</${Lbl}>
+              <div style=${{display:'flex',gap:6}}>
+                ${SHOT_QUALITY.map(({code,label,col})=>html`<button key=${code} onClick=${()=>upd(i,'quality',s.quality===code?'':code)} style=${{
+                  flex:1,padding:'8px 4px',borderRadius:8,cursor:'pointer',fontSize:12,fontWeight:s.quality===code?700:400,
+                  background:s.quality===code?col+'33':'rgba(255,255,255,0.03)',
+                  color:s.quality===code?col:C.muted,
+                  border:'1px solid '+(s.quality===code?col:C.border),transition:'all 0.15s'
+                }}>${label}</button>`)}
+              </div>
+            </div>
+            <div style=${{display:'grid',gridTemplateColumns:'1fr auto',gap:10,alignItems:'end',marginTop:10}}>
+              <div>
+                <${Lbl}>Distancia al hoyo (${distLabel})</${Lbl}>
+                <input type=number inputmode=numeric value=${s.dist}
+                  onInput=${e=>upd(i,'dist',e.target.value)}
+                  placeholder=${s.lie==='G'?'15':'150'}
+                  style=${iStyle()}/>
+              </div>
+              <div style=${{textAlign:'center',padding:'10px 12px',background:'rgba(255,255,255,0.03)',borderRadius:8,border:'1px solid '+C.border,minWidth:68}}>
+                <div style=${{fontSize:9,color:C.muted,fontFamily:'monospace',letterSpacing:1,marginBottom:3}}>EXP.</div>
+                <div style=${{fontSize:18,fontWeight:700,color:C.blue,fontFamily:'Georgia,serif'}}>${exp!==null?exp.toFixed(2):'—'}</div>
+              </div>
+            </div>
+          </div>`;
+        })}
+      </div>
+    </div>
+
+    <div style=${{background:'rgba(96,165,250,0.06)',border:'1px solid rgba(96,165,250,0.15)',borderRadius:10,padding:'10px 14px',fontSize:11,color:C.muted,lineHeight:1.6}}>
+      💡 <strong style=${{color:C.text}}>Green en pies, resto en yardas.</strong><br/>
+      Bunker &lt;30yd → SG Bunker · Bunker &gt;30yd → SG Approach
+    </div>
+  </div>`;
+}
+
+
+function HoleForm({hole,onChange}){
+  const f=k=>v=>onChange({...hole,[k]:v});
+  const shots=hole.shots||[];
+  const hasShots=shots.filter(s=>s.lie!=='P').length>0;
+  const derivedYards=hasShots&&shots[0]&&shots[0].dist?Math.round(parseFloat(shots[0].dist)):null;
+  const derivedScore=shots.length>0?shots.length:null;
+
+  const hm=useMemo(()=>calcHoleMetrics(hole),[JSON.stringify(hole)]);
+
+  const BoolMetric=({label,value,desc})=>{
+    const known=value!==null&&value!==undefined;
+    const col=value?C.green:C.red;
+    return html`<div style=${{background:'rgba(255,255,255,0.02)',border:'1px solid '+(known?col+'44':C.border),borderRadius:12,padding:'12px 14px'}}>
+      <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+        <div style=${{flex:1,marginRight:8}}>
+          <div style=${{fontSize:12,color:C.text,fontWeight:600,marginBottom:2}}>${label}</div>
+          ${desc&&html`<div style=${{fontSize:10,color:C.muted,lineHeight:1.4}}>${desc}</div>`}
+        </div>
+        <div style=${{
+          minWidth:48,textAlign:'center',padding:'6px 10px',borderRadius:8,
+          background:known?col+'22':'rgba(255,255,255,0.04)',
+          border:'1px solid '+(known?col+'66':C.border)
+        }}>
+          <div style=${{fontFamily:'Georgia,serif',fontSize:16,fontWeight:700,color:known?col:C.muted}}>
+            ${!known?'—':value?'✓ Sí':'✗ No'}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  };
+
+  return html`<div style=${{display:'flex',flexDirection:'column',gap:14,paddingBottom:8}}>
+    <${Sec} title="📐 Información del hoyo">
+      <div style=${{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:10}}>
+        <div>
+          <${Lbl}>Par</${Lbl}>
+          <div style=${{display:'flex',gap:5}}>
+            ${[3,4,5].map(p=>html`<button key=${p} onClick=${()=>f('par')(String(p)===hole.par?'':String(p))} style=${{
+              flex:1,padding:'9px 4px',borderRadius:8,cursor:'pointer',fontSize:14,fontWeight:600,
+              background:hole.par===String(p)?C.gold:'rgba(255,255,255,0.03)',
+              color:hole.par===String(p)?'#0a0e0a':C.muted,
+              border:'1px solid '+(hole.par===String(p)?C.gold:C.border),transition:'all 0.15s'
+            }}>${p}</button>`)}
+          </div>
+        </div>
+        <div>
+          <${Lbl}>Yardas</${Lbl}>
+          ${hasShots
+            ?html`<div style=${{background:'rgba(255,255,255,0.04)',border:'1px solid '+C.border,borderRadius:8,padding:'10px 12px',fontSize:15,color:C.muted,fontStyle:'italic'}}>
+                ${derivedYards||'—'} <span style=${{fontSize:10,color:C.muted,letterSpacing:1}}>(auto)</span>
+              </div>`
+            :html`<${NIn} value=${hole.yards} onChange=${f('yards')} placeholder="420" min=50 max=700/>`
+          }
+        </div>
+        <div>
+          <${Lbl}>Score</${Lbl}>
+          ${derivedScore!==null
+            ?html`<div style=${{background:'rgba(255,255,255,0.04)',border:'1px solid '+C.border,borderRadius:8,padding:'10px 12px',fontSize:15,color:C.green,fontWeight:700}}>
+                ${derivedScore} <span style=${{fontSize:10,color:C.muted,fontWeight:400,letterSpacing:1}}>golpes</span>
+              </div>`
+            :html`<${NIn} value=${hole.score} onChange=${f('score')} placeholder="5" min=1 max=15/>`
+          }
+        </div>
+      </div>
+    </${Sec}>
+
+    <${Sec} title="🚦 Green Light">
+      <${Lbl}>Después del drive, ¿tenías posibilidad de hacer GIR?</${Lbl}>
+      <${BB} value=${hole.green_light} onChange=${f('green_light')}/>
+    </${Sec}>
+
+    ${hm?html`<${Sec} title="📊 Métricas del hoyo">
+      <div style=${{display:'flex',flexDirection:'column',gap:8}}>
+        <${BoolMetric}
+          label="Scoring Zone 100 yds"
+          value=${hm.scoringZone}
+          desc="¿Llegaste a <100 yds con tiro al green en el tiro ≤ par−1?"
+        />
+        <${BoolMetric}
+          label="Green Hit"
+          value=${hm.greenHit}
+          desc="¿El primer tiro al green terminó en el green?"
+        />
+        <${BoolMetric}
+          label="Green Hit in Scoring Zone"
+          value=${hm.ghSz}
+          desc="¿Llegaste al green desde <100 yds (o desde >100 si fue directo)?"
+        />
+        <${BoolMetric}
+          label="Putt in Regulation"
+          value=${hm.puttInReg}
+          desc="¿Terminaste el hoyo con ≤2 putts desde el green?"
+        />
+        <${BoolMetric}
+          label="Scoring Zone Goal"
+          value=${hm.szGoal}
+          desc=${hm.szGoal!==null?"¿Completaste el hoyo en ≤3 tiros desde scoring zone?":"Requiere Scoring Zone = Sí"}
+        />
+      </div>
+    </${Sec}>`:html`<div style=${{background:'rgba(255,255,255,0.02)',border:'1px dashed '+C.border,borderRadius:12,padding:'14px',textAlign:'center',fontSize:12,color:C.muted,lineHeight:1.7}}>
+      Cargá tiros en la tab SG para ver las métricas del hoyo.<br/>
+      <span style=${{fontSize:11,opacity:0.7}}>Se necesita Par + golpes con Tiro al Green</span>
+    </div>`}
+  </div>`;
+}
+
+// ── HoleEntry ─────────────────────────────────────────────────────────────────
+// ── Green data persistence ────────────────────────────────────────────────────
+const GREENS_KEY='golf-greens-v1';
+const loadGreens=()=>{try{const v=localStorage.getItem(GREENS_KEY);return v?JSON.parse(v):{}}catch{return{}}};
+const saveGreens=data=>{try{localStorage.setItem(GREENS_KEY,JSON.stringify(data))}catch{}};
+const greenKey=(course,holeNum)=>`${(course||'').trim().toLowerCase()}|h${holeNum}`;
+
+function HoleEntry({round,holeIdx,setHoleIdx,onUpdate,onNext,onPrev,onSummary}){
+  const hole=round.holeData[holeIdx];
+  const [tab,setTab]=useState('map');
+  const [loc,setLoc]=useState(null);
+  const [locLoading,setLocLoading]=useState(false);
+  const [locError,setLocError]=useState(null);
+
+  // Map mode: 'aim' | 'green'
+  const [mapMode,setMapMode]=useState('aim');
+
+  // AIM mode: up to 2 segments
+  const [aimPts,setAimPts]=useState([]);
+
+  // GREEN mode: [front,back,side] each [lat,lng] or null
+  const [greenPts,setGreenPts]=useState([]);
+  const [greenSaved,setGreenSaved]=useState(false); // feedback after save
+
+  const mapDiv=useRef(null);
+  const mapRef=useRef(null);
+  const overlayRef=useRef(null);  // aim/green drawings
+  const ringsLayerRef=useRef(null);
+  const playerMarkerRef=useRef(null);
+  const locRef=useRef(null);
+  const watchIdRef=useRef(null);
+  const mapModeRef=useRef('aim');
+  const aimPtsRef=useRef([]);
+  const greenPtsRef=useRef([]);
+
+  const RING_YDS=[100,150,200,250];
+  const YDS_TO_M=0.9144;
+
+  const haversine=(a,b)=>{
+    const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1])*Math.PI/180;
+    const x=Math.sin(dLat/2)**2+Math.cos(a[0]*Math.PI/180)*Math.cos(b[0]*Math.PI/180)*Math.sin(dLon/2)**2;
+    return R*2*Math.asin(Math.sqrt(x));
+  };
+  const toYds=m=>Math.round(m*1.09361);
+
+  const distLabel=(a,b,color='white',size=15)=>{
+    const yds=toYds(haversine(a,b));
+    return `<div style="background:rgba(0,0,0,0.88);color:${color};font-size:${size}px;font-weight:800;padding:3px 9px;border-radius:16px;border:2px solid ${color};white-space:nowrap">${yds} yds</div>`;
+  };
+  const midPt=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
+
+  // ── redraw overlay whenever aimPts or greenPts change ──────────────────────
+  const redrawOverlay=()=>{
+    const L=window.L; const ol=overlayRef.current;
+    if(!L||!ol)return;
+    ol.clearLayers();
+    const cur=locRef.current; if(!cur)return;
+    const player=[cur.lat,cur.lng];
+    const mode=mapModeRef.current;
+    const apts=aimPtsRef.current;
+    const gpts=greenPtsRef.current;
+
+    if(mode==='aim'){
+      if(apts.length===0)return;
+      const pt1=apts[0];
+      if(apts.length===1){
+        L.polyline([player,pt1],{color:'white',weight:2.5,opacity:0.95}).addTo(ol);
+        ol.addLayer(L.marker(pt1,{icon:L.divIcon({html:'<div style="font-size:20px;line-height:1">🚩</div>',iconSize:[20,20],iconAnchor:[4,18],className:''})}));
+        ol.addLayer(L.marker(midPt(player,pt1),{icon:L.divIcon({html:distLabel(player,pt1,'white',15),iconSize:[90,26],iconAnchor:[45,13],className:''}),interactive:false}));
+      } else {
+        const pt2=apts[1];
+        L.polyline([player,pt1],{color:'#fbbf24',weight:2.5,opacity:0.95}).addTo(ol);
+        L.polyline([pt1,pt2],{color:'white',weight:2.5,opacity:0.95}).addTo(ol);
+        ol.addLayer(L.marker(midPt(player,pt1),{icon:L.divIcon({html:distLabel(player,pt1,'#fbbf24',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
+        ol.addLayer(L.marker(midPt(pt1,pt2),{icon:L.divIcon({html:distLabel(pt1,pt2,'white',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
+        // draggable elbow — big touch target
+        const elbowIcon=L.divIcon({
+          html:'<div style="width:22px;height:22px;background:#fbbf24;border:3px solid white;border-radius:50%;box-shadow:0 0 8px rgba(251,191,36,0.8);cursor:grab"></div>',
+          iconSize:[22,22],iconAnchor:[11,11],className:''
+        });
+        const elbowMarker=L.marker(pt1,{icon:elbowIcon,draggable:true,zIndexOffset:500}).addTo(ol);
+        elbowMarker.on('drag',ev=>{
+          const ll=ev.target.getLatLng();
+          const newPt=[ll.lat,ll.lng];
+          aimPtsRef.current=[newPt,aimPtsRef.current[1]];
+          // live redraw without touching state (avoids React re-render lag)
+          ol.clearLayers();
+          const p2=aimPtsRef.current[1];
+          L.polyline([player,newPt],{color:'#fbbf24',weight:2.5,opacity:0.95}).addTo(ol);
+          L.polyline([newPt,p2],{color:'white',weight:2.5,opacity:0.95}).addTo(ol);
+          ol.addLayer(L.marker(midPt(player,newPt),{icon:L.divIcon({html:distLabel(player,newPt,'#fbbf24',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
+          ol.addLayer(L.marker(midPt(newPt,p2),{icon:L.divIcon({html:distLabel(newPt,p2,'white',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
+          ol.addLayer(L.marker(p2,{icon:L.divIcon({html:'<div style="font-size:20px;line-height:1">🚩</div>',iconSize:[20,20],iconAnchor:[4,18],className:''})}));
+          ev.target.addTo(ol); // re-add self so it stays on top
+        });
+        elbowMarker.on('dragend',ev=>{
+          const ll=ev.target.getLatLng();
+          setAimPts([[ ll.lat,ll.lng],aimPtsRef.current[1]]);
+        });
+        ol.addLayer(L.marker(pt2,{icon:L.divIcon({html:'<div style="font-size:20px;line-height:1">🚩</div>',iconSize:[20,20],iconAnchor:[4,18],className:''})}));
+      }
+    }
+
+    if(mode==='green'){
+      // 0=front(green) 1=back(red) 2=left(blue) 3=right(orange)
+      const labels=['F','B','L','R'];
+      const colors=['#4ade80','#ef4444','#3b82f6','#fb923c'];
+      gpts.forEach((pt,i)=>{
+        if(!pt)return;
+        L.polyline([player,pt],{color:colors[i],weight:1.5,dashArray:'5,4',opacity:0.7}).addTo(ol);
+        ol.addLayer(L.marker(pt,{icon:L.divIcon({
+          html:`<div style="background:${colors[i]};color:#080d08;font-size:10px;font-weight:800;padding:2px 6px;border-radius:4px;border:1px solid white">${labels[i]}</div>`,
+          iconSize:[18,16],iconAnchor:[9,8],className:''
+        })}));
+      });
+      if(gpts[0]&&gpts[1]) L.polyline([gpts[0],gpts[1]],{color:'white',weight:1,dashArray:'3,3',opacity:0.4}).addTo(ol);
+      if(gpts[2]&&gpts[3]) L.polyline([gpts[2],gpts[3]],{color:'white',weight:1,dashArray:'3,3',opacity:0.4}).addTo(ol);
+    }
+  };
+
+  // keep refs in sync with state so redraw closure always has latest
+  useEffect(()=>{aimPtsRef.current=aimPts;redrawOverlay();},[aimPts]);
+  useEffect(()=>{greenPtsRef.current=greenPts;redrawOverlay();},[greenPts]);
+  useEffect(()=>{mapModeRef.current=mapMode;redrawOverlay();},[mapMode]);
+
+  // Auto-load saved greens when hole changes
+  useEffect(()=>{
+    setAimPts([]); aimPtsRef.current=[];
+    if(overlayRef.current)overlayRef.current.clearLayers();
+    setGreenSaved(false);
+
+    // load saved green for this hole
+    const key=greenKey(round.course, holeIdx+1);
+    const allGreens=loadGreens();
+    const saved=allGreens[key];
+    const gpts=saved||[];
+    setGreenPts(gpts);
+    greenPtsRef.current=gpts;
+
+    if(mapRef.current&&locRef.current){
+      mapRef.current.setView([locRef.current.lat,locRef.current.lng],18,{animate:true});
+      rebuildRings(locRef.current);
+    }
+  },[holeIdx]);
+
+  const saveGreenForHole=()=>{
+    const key=greenKey(round.course, holeIdx+1);
+    const allGreens=loadGreens();
+    allGreens[key]=greenPts;
+    saveGreens(allGreens);
+    setGreenSaved(true);
+    setTimeout(()=>setGreenSaved(false),2000);
+  };
+
+  const rebuildRings=(locArg)=>{
+    const L=window.L; if(!L||!ringsLayerRef.current)return;
+    ringsLayerRef.current.clearLayers();
+    const ringColors={100:'#ffffff',150:'#f59e0b',200:'#3b82f6',250:'#ef4444'};
+    RING_YDS.forEach(yds=>{
+      const r=yds*YDS_TO_M;
+      L.circle([locArg.lat,locArg.lng],{radius:r,color:ringColors[yds],weight:1.5,fill:false,dashArray:'6,4',opacity:0.65,interactive:false}).addTo(ringsLayerRef.current);
+      const labelLat=locArg.lat+(r/111320);
+      L.marker([labelLat,locArg.lng],{icon:L.divIcon({
+        html:`<div style="background:rgba(0,0,0,0.6);color:${ringColors[yds]};font-size:10px;font-weight:700;padding:1px 4px;border-radius:3px">${yds}</div>`,
+        iconSize:[28,16],iconAnchor:[14,8],className:''
+      }),interactive:false}).addTo(ringsLayerRef.current);
+    });
+  };
+
+  const buildMap=(initialLoc)=>{
+    const L=window.L;
+    if(mapRef.current){mapRef.current.remove();mapRef.current=null;}
+    const map=L.map(mapDiv.current,{zoomControl:false}).setView([initialLoc.lat,initialLoc.lng],18);
+    mapRef.current=map;
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'© Esri',maxZoom:20}).addTo(map);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',{attribution:'',maxZoom:20,opacity:0.6}).addTo(map);
+    playerMarkerRef.current=L.marker([initialLoc.lat,initialLoc.lng],{icon:L.divIcon({
+      html:'<div style="width:16px;height:16px;background:#4ade80;border:3px solid white;border-radius:50%;box-shadow:0 0 10px rgba(74,222,128,0.9)"></div>',
+      iconSize:[16,16],iconAnchor:[8,8],className:''
+    }),zIndexOffset:1000,interactive:false}).addTo(map);
+    ringsLayerRef.current=L.layerGroup().addTo(map);
+    rebuildRings(initialLoc);
+    overlayRef.current=L.layerGroup().addTo(map);
+
+    map.on('click',e=>{
+      const pt=[e.latlng.lat,e.latlng.lng];
+      const mode=mapModeRef.current;
+      if(mode==='aim'){
+        // 1st tap → set flag (1 segment). 2nd tap → add elbow (2 segments). 3rd tap → replace flag.
+        setAimPts(prev=>{
+          if(prev.length===0) return [pt];           // first point = flag
+          if(prev.length===1) return [pt,prev[0]];  // second tap becomes elbow, old flag stays
+          return [prev[0],pt];                       // third tap replaces flag
+        });
+      } else {
+        // green mode: cycle F→B→L→R→replace F
+        setGreenPts(prev=>{
+          const idx=prev.length<4?prev.length:0;
+          const next=[...prev];
+          next[idx]=pt;
+          return next;
+        });
+      }
+    });
+  };
+
+  const startWatch=()=>{
+    if(!navigator.geolocation)return;
+    if(watchIdRef.current!=null)navigator.geolocation.clearWatch(watchIdRef.current);
+    watchIdRef.current=navigator.geolocation.watchPosition(
+      p=>{
+        const nl={lat:p.coords.latitude,lng:p.coords.longitude};
+        locRef.current=nl;
+        setLoc(nl);
+        if(mapRef.current&&playerMarkerRef.current){
+          playerMarkerRef.current.setLatLng([nl.lat,nl.lng]);
+          rebuildRings(nl);
+          redrawOverlay();
+        }
+      },
+      e=>{
+        setLocLoading(false);
+        if(e.code===1)setLocError('Permiso denegado. Tocá 🔒 → Permisos → Ubicación → Permitir');
+        else if(e.code===2)setLocError('No se pudo obtener la ubicación. Verificá el GPS.');
+        else setLocError('Tiempo agotado. Intentá al aire libre.');
+      },
+      {enableHighAccuracy:true,maximumAge:5000,timeout:15000}
+    );
+  };
+
+  useEffect(()=>{
+    if(!loc||!mapDiv.current||!window.L||mapRef.current)return;
+    buildMap(loc);
+  },[loc]);
+
+  useEffect(()=>{if(tab==='map'&&mapRef.current)setTimeout(()=>mapRef.current&&mapRef.current.invalidateSize(),60);},[tab]);
+
+  useEffect(()=>()=>{
+    if(watchIdRef.current!=null)navigator.geolocation.clearWatch(watchIdRef.current);
+    if(mapRef.current){mapRef.current.remove();mapRef.current=null;}
+  },[]);
+
+  const getLoc=()=>{
+    setLocLoading(true);setLocError(null);
+    if(!navigator.geolocation){setLocError('Tu navegador no soporta geolocalización.');setLocLoading(false);return;}
+    startWatch();
+    setTimeout(()=>setLocLoading(false),1000);
+  };
+
+  const clearAll=()=>{
+    setAimPts([]); aimPtsRef.current=[];
+    setGreenPts([]); greenPtsRef.current=[];
+    setGreenSaved(false);
+    if(overlayRef.current)overlayRef.current.clearLayers();
+  };
+
+  const sg=useMemo(()=>calcSGHole(hole.shots||[]),[JSON.stringify(hole.shots)]);
+
+  // bottom bar summary text
+  const bottomInfo=()=>{
+    const cur=locRef.current; if(!cur)return null;
+    const player=[cur.lat,cur.lng];
+    if(mapMode==='aim'){
+      if(aimPts.length===0)return html`<span style=${{fontSize:11,color:C.muted,fontStyle:'italic'}}>1er toque → bandera · 2do toque → codo del dogleg</span>`;
+      if(aimPts.length===1)return html`<span style=${{fontSize:14,fontWeight:700,color:'white',fontFamily:'Georgia,serif'}}>${toYds(haversine(player,aimPts[0]))} yds</span><span style=${{fontSize:11,color:C.muted,marginLeft:6}}>al hoyo · tocá para agregar codo</span>`;
+      const d1=toYds(haversine(player,aimPts[0])),d2=toYds(haversine(aimPts[0],aimPts[1]));
+      return html`<span style=${{fontSize:13,fontWeight:700,color:'#fbbf24'}}>${d1}</span><span style=${{fontSize:11,color:C.muted,margin:'0 4px'}}>+</span><span style=${{fontSize:13,fontWeight:700,color:'white'}}>${d2}</span><span style=${{fontSize:11,color:C.muted,marginLeft:4}}>yds</span>`;
+    } else {
+      const gnames=['Frente','Fondo','Izq','Der'];
+      const gcolors=['#4ade80','#ef4444','#3b82f6','#fb923c'];
+      const key=greenKey(round.course,holeIdx+1);
+      const alreadySaved=!!loadGreens()[key];
+      const nextLabel=greenPts.length<4?gnames[greenPts.length]:null;
+      if(greenPts.length===0)return html`<span style=${{fontSize:11,color:C.muted,fontStyle:'italic'}}>Tocá: Frente → Fondo → Izq → Der del green</span>`;
+      return html`<div style=${{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',justifyContent:'center'}}>
+        ${nextLabel&&html`<span style=${{fontSize:11,color:C.muted}}>→ <b style=${{color:'white'}}>${nextLabel}</b></span>`}
+        ${greenPts.map((pt,i)=>pt?html`<span key=${i} style=${{display:'flex',alignItems:'center',gap:2}}>
+          <span style=${{width:7,height:7,borderRadius:'50%',background:gcolors[i],display:'inline-block'}}/>
+          <span style=${{color:gcolors[i],fontSize:11,fontWeight:700}}>${gnames[i]}</span>
+          <span style=${{color:'white',fontSize:12,fontWeight:700,marginLeft:2}}>${toYds(haversine(player,pt))}</span>
+          <span style=${{color:C.muted,fontSize:10}}>y</span>
+        </span>`:null)}
+        ${greenPts.length>=2&&!alreadySaved&&html`<button onClick=${saveGreenForHole} style=${{
+          background:greenSaved?'rgba(74,222,128,0.2)':'rgba(251,191,36,0.15)',
+          color:greenSaved?C.green:C.gold,border:'1px solid '+(greenSaved?C.green:C.gold),
+          borderRadius:8,padding:'3px 10px',fontSize:11,fontWeight:700,cursor:'pointer',pointerEvents:'all'
+        }}>${greenSaved?'✓ Guardado':'💾 Guardar'}</button>`}
+        ${alreadySaved&&html`<span style=${{fontSize:10,color:'rgba(74,222,128,0.5)'}}>✓</span>`}
+      </div>`;
+    }
+  };
+
+  return html`<div style=${{display:'flex',flexDirection:'column',height:'calc(100vh - 58px)'}}>
+
+    <!-- ① Progress bar -->
+    <div style=${{padding:'8px 14px 6px',background:C.bg,borderBottom:'1px solid '+C.border,flexShrink:0}}>
+      <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:5}}>
+        <span style=${{fontFamily:'Georgia,serif',fontSize:15,color:C.green}}>Hoyo ${holeIdx+1} <span style=${{color:C.muted,fontSize:11}}>/ ${round.holeData.length}</span></span>
+        <div style=${{display:'flex',alignItems:'center',gap:8}}>
+          ${sg&&html`<span style=${{fontSize:12,fontWeight:700,color:sgCol(sg.total),fontFamily:'Georgia,serif'}}>SG ${sgFmt(sg.total)}</span>`}
+          <span style=${{fontSize:10,color:C.muted,fontFamily:'monospace'}}>${round.course||'Ronda'}</span>
+        </div>
+      </div>
+      <div style=${{display:'flex',gap:2}}>
+        ${round.holeData.map((h,i)=>html`<button key=${i} onClick=${()=>setHoleIdx(i)} style=${{
+          flex:1,height:5,borderRadius:2,border:'none',cursor:'pointer',transition:'all 0.15s',
+          background:i===holeIdx?C.green:num(h.score)!==null?'rgba(74,222,128,0.35)':'#1a2a1a'
+        }}/>`)}
+      </div>
+    </div>
+
+    <!-- ② Tabs -->
+    <div style=${{display:'flex',background:C.surface,borderBottom:'1px solid '+C.border,flexShrink:0}}>
+      ${[['map','🗺️ Mapa'],['sg','⚡ SG'],['data','📋 Datos']].map(([key,label])=>html`
+        <button key=${key} onClick=${()=>setTab(key)} style=${{
+          flex:1,padding:'11px 4px',border:'none',cursor:'pointer',fontSize:12,
+          fontWeight:tab===key?700:400,
+          background:tab===key?C.green:'transparent',
+          color:tab===key?'#080d08':C.muted,transition:'all 0.15s'
+        }}>${label}</button>
+      `)}
+    </div>
+
+    <!-- ③ MAP tab -->
+    <div style=${{display:tab==='map'?'flex':'none',flexDirection:'column',flex:1,overflow:'hidden',position:'relative'}}>
+      <div ref=${mapDiv} style=${{flex:1,background:'#0a140a',minHeight:200}}/>
+
+      <!-- no GPS overlay -->
+      ${!loc&&html`<div style=${{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:10,background:'rgba(8,13,8,0.93)',zIndex:500,padding:'16px'}}>
+        <div style=${{fontSize:11,color:C.muted,fontFamily:'monospace',letterSpacing:1}}>MAPA SATELITAL</div>
+        <button onClick=${getLoc} disabled=${locLoading} style=${{background:locLoading?'#1a2a1a':C.green,color:locLoading?C.muted:'#080d08',border:'none',borderRadius:10,padding:'10px 22px',fontSize:13,fontWeight:700,cursor:locLoading?'default':'pointer'}}>
+          ${locLoading?'Obteniendo GPS…':'📍 Activar mapa'}
+        </button>
+        ${locError
+          ?html`<div style=${{fontSize:11,color:C.red,textAlign:'center',maxWidth:'260px',lineHeight:1.5}}>${locError}</div>`
+          :html`<div style=${{fontSize:11,color:C.muted,textAlign:'center'}}>Permití el acceso al GPS cuando el navegador lo pida</div>`
+        }
+      </div>`}
+
+      ${loc&&html`<div style=${{position:'absolute',inset:0,zIndex:500,pointerEvents:'none'}}>
+
+        <!-- green info box top-left (only in green mode with 2+ points) -->
+        ${mapMode==='green'&&greenPts.length>=2&&html`<div style=${{
+          position:'absolute',top:10,left:10,
+          background:'rgba(0,0,0,0.80)',border:'1px solid rgba(255,255,255,0.15)',
+          borderRadius:10,padding:'8px 12px',pointerEvents:'none',minWidth:110
+        }}>
+          ${greenPts[0]&&greenPts[1]&&html`<div style=${{display:'flex',justifyContent:'space-between',gap:12,marginBottom:greenPts[2]||greenPts[3]?6:0}}>
+            <span style=${{fontSize:10,color:'#4ade80',fontWeight:700}}>F↔B</span>
+            <span style=${{fontSize:13,color:'white',fontWeight:700,fontFamily:'Georgia,serif'}}>${toYds(haversine(greenPts[0],greenPts[1]))} <span style=${{fontSize:10,color:C.muted}}>yds</span></span>
+          </div>`}
+          ${greenPts[2]&&greenPts[3]&&html`<div style=${{display:'flex',justifyContent:'space-between',gap:12}}>
+            <span style=${{fontSize:10,color:'#3b82f6',fontWeight:700}}>L↔R</span>
+            <span style=${{fontSize:13,color:'white',fontWeight:700,fontFamily:'Georgia,serif'}}>${toYds(haversine(greenPts[2],greenPts[3]))} <span style=${{fontSize:10,color:C.muted}}>yds</span></span>
+          </div>`}
+        </div>`}
+
+        <!-- mode toggle + controls top-right -->
+        <div style=${{position:'absolute',top:10,right:10,display:'flex',flexDirection:'column',gap:6,pointerEvents:'all'}}>
+          <button onClick=${()=>setMapMode(m=>m==='aim'?'green':'aim')} style=${{
+            background:mapMode==='green'?'rgba(74,222,128,0.2)':'rgba(0,0,0,0.75)',
+            color:mapMode==='green'?C.green:C.muted,
+            border:'1px solid '+(mapMode==='green'?C.green:'rgba(255,255,255,0.2)'),
+            borderRadius:8,padding:'7px 10px',cursor:'pointer',fontSize:11,fontWeight:700,textAlign:'center',lineHeight:1.3
+          }}>${mapMode==='green'?'🟢 Green':(loadGreens()[greenKey(round.course,holeIdx+1)]?'🟢✓':'⛳ Green')}</button>
+          <button onClick=${getLoc} style=${{background:'rgba(0,0,0,0.75)',color:C.green,border:'1px solid rgba(74,222,128,0.4)',borderRadius:8,padding:'7px 10px',cursor:'pointer',fontSize:12,fontWeight:700}}>📍</button>
+          ${(aimPts.length>0||greenPts.length>0)&&html`<button onClick=${clearAll} style=${{background:'rgba(248,113,113,0.15)',color:C.red,border:'1px solid rgba(248,113,113,0.3)',borderRadius:8,padding:'7px 10px',cursor:'pointer',fontSize:12}}>✕</button>`}
+        </div>
+
+        <!-- bottom info bar -->
+        <div style=${{position:'absolute',bottom:0,left:0,right:0,background:'rgba(0,0,0,0.82)',borderTop:'1px solid rgba(255,255,255,0.08)',padding:'8px 14px',display:'flex',alignItems:'center',justifyContent:'center',minHeight:42,pointerEvents:'none'}}>
+          ${bottomInfo()}
+        </div>
+      </div>`}
+    </div>
+
+    <!-- ④ SG tab -->
+    <div style=${{display:tab==='sg'?'flex':'none',flexDirection:'column',flex:1,overflow:'hidden'}}>
+      <div style=${{flex:1,overflowY:'auto',padding:'14px 14px 0'}}>
+        <${SGTab} hole=${hole} onChange=${onUpdate} benchmark=${_sgBenchmark}/>
+      </div>
+    </div>
+
+    <!-- ⑤ DATA tab -->
+    <div style=${{display:tab==='data'?'flex':'none',flexDirection:'column',flex:1,overflow:'hidden'}}>
+      <div style=${{flex:1,overflowY:'auto',padding:'14px 14px 0'}}>
+        <${HoleForm} hole=${hole} onChange=${onUpdate}/>
+      </div>
+    </div>
+
+    <!-- ⑥ Nav -->
+    <div style=${{flexShrink:0,padding:'10px 14px 14px',background:C.bg,borderTop:'1px solid '+C.border}}>
+      <div style=${{display:'flex',gap:8,marginBottom:8}}>
+        ${holeIdx>0&&html`<button onClick=${onPrev} style=${{flex:0.4,background:'transparent',color:C.muted,border:'1px solid '+C.border,borderRadius:12,padding:'12px',fontSize:13,cursor:'pointer'}}>← Anterior</button>`}
+        <button onClick=${onNext} style=${{flex:1,background:C.green,color:'#080d08',border:'none',borderRadius:12,padding:'12px',fontSize:15,fontWeight:700,cursor:'pointer'}}>
+          ${holeIdx<round.holeData.length-1?'Guardar y seguir →':'✓ Finalizar ronda'}
+        </button>
+      </div>
+      <div style=${{textAlign:'center'}}>
+        <button onClick=${onSummary} style=${{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:12}}>Ver resumen de la ronda</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ── LineChart (canvas) ────────────────────────────────────────────────────────
+function LineChart({data,color}){
+  const cvs=useRef(null);
+  useEffect(()=>{
+    if(!cvs.current||!data.length)return;
+    const c=cvs.current,ctx=c.getContext('2d');
+    c.width=c.offsetWidth*2;c.height=c.offsetHeight*2;
+    ctx.scale(2,2);const w=c.offsetWidth,h=c.offsetHeight;
+    ctx.clearRect(0,0,w,h);
+    const vals=data.map(d=>d.y).filter(v=>v!==null&&v!==undefined);
+    if(!vals.length)return;
+    const mn=Math.min(...vals),mx=Math.max(...vals),rng=mx-mn||1;
+    const pad={l:32,r:10,t:10,b:24},pw=w-pad.l-pad.r,ph=h-pad.t-pad.b;
+    ctx.strokeStyle='rgba(255,255,255,0.05)';ctx.lineWidth=0.5;
+    for(let i=0;i<=4;i++){const y=pad.t+ph*i/4;ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(pad.l+pw,y);ctx.stroke();}
+    ctx.fillStyle='#556655';ctx.font='9px monospace';ctx.textAlign='right';
+    for(let i=0;i<=4;i++){const v=mx-rng*i/4;ctx.fillText(v.toFixed(1),pad.l-4,pad.t+ph*i/4+3);}
+    ctx.textAlign='center';
+    data.forEach((d,i)=>{if(i%Math.ceil(data.length/6)===0||i===data.length-1)ctx.fillText(d.x,pad.l+pw*i/(data.length-1||1),h-6);});
+    const pts=data.map((d,i)=>({x:pad.l+pw*i/(data.length-1||1),y:d.y===null?null:pad.t+ph*(1-(d.y-mn)/rng)}));
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.lineJoin='round';
+    ctx.beginPath();let started=false;
+    pts.forEach(p=>{if(p.y===null){started=false;return;}if(!started){ctx.moveTo(p.x,p.y);started=true;}else ctx.lineTo(p.x,p.y);});
+    ctx.stroke();
+    pts.forEach(p=>{if(p.y===null)return;ctx.beginPath();ctx.arc(p.x,p.y,3.5,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();});
+  },[data,color]);
+  return html`<canvas ref=${cvs} style=${{width:'100%',height:'180px',display:'block'}}/>`;
+}
+
+// ── ChartsView ────────────────────────────────────────────────────────────────
+function ChartsView({rounds,benchmark}){
+  const [metric,setMetric]=useState('score');
+  const [group,setGroup]=useState('Score');
+  if(rounds.length<1)return html`<div style=${{textAlign:'center',padding:'60px 20px',color:C.muted}}>Necesitás al menos 1 ronda para ver las métricas.</div>`;
+
+  const GH_BAND_LABELS=['+175 yds','+150 yds','+125 yds','+100 yds','+75 yds','+50 yds','+25 yds','<25 yds'];
+  const GH_COLORS=['#60a5fa','#3b82f6','#818cf8','#a78bfa','#4ade80','#86efac','#fbbf24','#fb923c'];
+
+  const metrics=[
+    // Score
+    {key:'score',      label:'Score',           color:C.green,  grp:'Score',    higherBetter:false, fmt:v=>v?.toFixed(1)},
+    {key:'scoreToPar', label:'vs Par',           color:C.gold,   grp:'Score',    higherBetter:false, fmt:v=>v!=null?(v>0?'+':'')+v.toFixed(1):'—'},
+    {key:'putts',      label:'Putts/h',          color:C.purple, grp:'Score',    higherBetter:false, fmt:v=>v?.toFixed(2)},
+    {key:'glPct',      label:'Green Light %',    color:C.gold,   grp:'Score',    higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    // SG
+    {key:'sgTotal',    label:'SG Total',         color:C.green,  grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    {key:'sgOtt',      label:'SG Tee',           color:C.blue,   grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    {key:'sgApp150p',  label:'SG App +150',      color:C.gold,   grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    {key:'sgApp150m',  label:'SG App −150',      color:'#fb923c',grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    {key:'sgAtg',      label:'SG Around G.',     color:C.green,  grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    {key:'sgBunker',   label:'SG Bunker',        color:'#f59e0b',grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    {key:'sgPutt',     label:'SG Putting',       color:C.purple, grp:'SG',       higherBetter:true,  fmt:v=>v?.toFixed(2)},
+    // Calidad
+    {key:'qGood',      label:'👍 Good %',        color:'#4ade80',grp:'Calidad',  higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    {key:'qMid',       label:'😐 Mid %',         color:C.gold,   grp:'Calidad',  higherBetter:false, fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    {key:'qBad',       label:'👎 Bad %',         color:C.red,    grp:'Calidad',  higherBetter:false, fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    // Métricas de hoyo
+    {key:'szPct',      label:'Scoring Zone',     color:C.blue,   grp:'Métricas', higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    {key:'ghPct',      label:'Green Hit',        color:C.green,  grp:'Métricas', higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    {key:'ghSzPct',    label:'GH Scoring Zone',  color:C.gold,   grp:'Métricas', higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    {key:'pirPct',     label:'Putt in Reg.',     color:C.purple, grp:'Métricas', higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    {key:'szgPct',     label:'SZ Goal',          color:'#4ade80',grp:'Métricas', higherBetter:true,  fmt:v=>v!=null?v.toFixed(0)+'%':null},
+    // Green hit por distancia
+    ...GH_BAND_LABELS.map((lbl,i)=>({
+      key:'gh_'+i, label:lbl, color:GH_COLORS[i], grp:'GH Dist.', higherBetter:true,
+      fmt:v=>v!=null?v.toFixed(0)+'%':null
+    })),
+    // Proximidad por distancia
+    ...GH_BAND_LABELS.map((lbl,i)=>({
+      key:'prox_'+i, label:lbl, color:GH_COLORS[i], grp:'Proximidad', higherBetter:false,
+      fmt:v=>v!=null?v.toFixed(1)+' y':null
+    })),
+  ];
+
+  const groups=[...new Set(metrics.map(m=>m.grp))];
+  const active=metrics.find(m=>m.key===metric)||metrics[0];
+
+  const data=useMemo(()=>[...rounds].reverse().map(r=>{
+    const m=calcMetrics(r.holeData),sg=calcSGRound(r.holeData,benchmark);
+    if(!m)return null;
+    const shots=r.holeData.flatMap(h=>(h.shots||[]).filter(s=>s.lie!=='P'));
+    const nShots=shots.length;
+    const qGood=nShots?parseFloat((shots.filter(s=>s.quality==='good').length/nShots*100).toFixed(1)):null;
+    const qMid= nShots?parseFloat((shots.filter(s=>s.quality==='mid' ).length/nShots*100).toFixed(1)):null;
+    const qBad= nShots?parseFloat((shots.filter(s=>s.quality==='bad' ).length/nShots*100).toFixed(1)):null;
+    // hole metrics
+    const hms=r.holeData.map(h=>calcHoleMetrics(h)).filter(Boolean);
+    const boolPct=key=>{const v=hms.filter(h=>h[key]!==null).map(h=>h[key]?1:0);return v.length?Math.round(v.reduce((a,b)=>a+b,0)/v.length*100):null;};
+    // green hit by band
+    const ghBands=m.ghBands, proxBands=m.proxBands;
+    const ghByBand=Object.fromEntries(GH_BAND_LABELS.map((lbl,i)=>{
+      const b=ghBands.find(x=>x.label===lbl);
+      return['gh_'+i, b&&b.attempts>0?Math.round(b.pct*100):null];
+    }));
+    const proxByBand=Object.fromEntries(GH_BAND_LABELS.map((lbl,i)=>{
+      const b=proxBands.find(x=>x.label===lbl);
+      return['prox_'+i, b&&b.proxN>0?b.avgProx:null];
+    }));
+    return{
+      date:r.date, label:r.course||r.date, x:r.date.slice(5),
+      score:m.totalScore, scoreToPar:m.scoreToPar,
+      putts:m.puttsPerHole!=null?parseFloat(m.puttsPerHole.toFixed(2)):null,
+      glPct:m.glPct!=null?parseFloat((m.glPct*100).toFixed(1)):null,
+      sgTotal:sg?parseFloat(sg.total.toFixed(2)):null,
+      sgOtt:sg?parseFloat(sg.ott.toFixed(2)):null,
+      sgApp150p:sg?parseFloat(sg.app150p.toFixed(2)):null,
+      sgApp150m:sg?parseFloat(sg.app150m.toFixed(2)):null,
+      sgAtg:sg?parseFloat(sg.atg.toFixed(2)):null,
+      sgBunker:sg?parseFloat(sg.bunker.toFixed(2)):null,
+      sgPutt:sg?parseFloat(sg.putting.toFixed(2)):null,
+      qGood, qMid, qBad,
+      szPct:boolPct('scoringZone'), ghPct:boolPct('greenHit'),
+      ghSzPct:boolPct('ghSz'), pirPct:boolPct('puttInReg'), szgPct:boolPct('szGoal'),
+      ...ghByBand, ...proxByBand,
+    };
+  }).filter(Boolean),[rounds,benchmark]);
+
+  if(!data.length)return html`<div style=${{textAlign:'center',padding:'60px 20px',color:C.muted}}>No hay datos suficientes.</div>`;
+
+  const ROLL=5;
+  const withRoll=data.map((d,i)=>{
+    const win=data.slice(Math.max(0,i-ROLL+1),i+1).map(x=>x[metric]).filter(v=>v!=null);
+    return{...d,roll:win.length?parseFloat((win.reduce((a,b)=>a+b,0)/win.length).toFixed(2)):null};
+  });
+
+  const vals=data.map(d=>d[metric]).filter(v=>v!=null);
+  const avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null;
+  const half=Math.floor(vals.length/2);
+  const trend=half>=1&&vals.length>1?vals.slice(vals.length-half).reduce((a,b)=>a+b,0)/half-vals.slice(0,half).reduce((a,b)=>a+b,0)/half:null;
+  const trendIsGood=active.higherBetter?trend>0:trend<0;
+
+  return html`<div>
+    <div style=${{fontFamily:'Georgia,serif',fontSize:20,color:C.green,marginBottom:12}}>📈 Evolución</div>
+
+    <!-- group tabs -->
+    <div style=${{display:'flex',flexWrap:'wrap',gap:5,marginBottom:10,borderBottom:'1px solid '+C.border,paddingBottom:10}}>
+      ${groups.map(g=>html`<button key=${g} onClick=${()=>{setGroup(g);const first=metrics.find(m=>m.grp===g);if(first)setMetric(first.key);}} style=${{
+        padding:'5px 12px',borderRadius:20,cursor:'pointer',fontSize:11,fontWeight:group===g?700:400,
+        background:group===g?'rgba(255,255,255,0.1)':'transparent',
+        color:group===g?C.text:C.muted,
+        border:'1px solid '+(group===g?C.border:'transparent'),transition:'all 0.15s'
+      }}>${g}</button>`)}
+    </div>
+
+    <!-- metric selector -->
+    <div style=${{display:'flex',flexWrap:'wrap',gap:5,marginBottom:14}}>
+      ${metrics.filter(m=>m.grp===group).map(m=>html`<button key=${m.key} onClick=${()=>setMetric(m.key)} style=${{
+        padding:'5px 11px',borderRadius:20,cursor:'pointer',fontSize:11,
+        background:metric===m.key?m.color:'rgba(255,255,255,0.03)',
+        color:metric===m.key?'#080d08':C.muted,
+        border:'1px solid '+(metric===m.key?m.color:C.border),
+        fontWeight:metric===m.key?700:400,transition:'all 0.15s'
+      }}>${m.label}</button>`)}
+    </div>
+
+    <!-- summary bar -->
+    <div style=${{display:'flex',gap:8,marginBottom:14,flexWrap:'wrap'}}>
+      <div style=${{flex:1,background:'rgba(255,255,255,0.03)',border:'1px solid '+C.border,borderRadius:12,padding:'10px 14px',minWidth:90}}>
+        <div style=${{fontSize:10,color:C.muted,letterSpacing:1,marginBottom:3}}>PROMEDIO</div>
+        <div style=${{fontFamily:'Georgia,serif',fontSize:20,fontWeight:700,color:active.color}}>${avg!=null?active.fmt(avg):'—'}</div>
+        <div style=${{fontSize:10,color:C.muted}}>${vals.length} rondas</div>
+      </div>
+      <div style=${{flex:1,background:'rgba(255,255,255,0.03)',border:'1px solid '+C.border,borderRadius:12,padding:'10px 14px',minWidth:90}}>
+        <div style=${{fontSize:10,color:C.muted,letterSpacing:1,marginBottom:3}}>TENDENCIA</div>
+        <div style=${{fontFamily:'Georgia,serif',fontSize:20,fontWeight:700,color:trend==null?C.muted:trendIsGood?C.green:C.red}}>
+          ${trend==null?'—':(trendIsGood?'↑ ':'↓ ')+Math.abs(trend).toFixed(2)}
+        </div>
+        <div style=${{fontSize:10,color:C.muted}}>1ra vs última mitad</div>
+      </div>
+      <div style=${{flex:1,background:'rgba(255,255,255,0.03)',border:'1px solid '+C.border,borderRadius:12,padding:'10px 14px',minWidth:90}}>
+        <div style=${{fontSize:10,color:C.muted,letterSpacing:1,marginBottom:3}}>ÚLT. ${ROLL}</div>
+        <div style=${{fontFamily:'Georgia,serif',fontSize:20,fontWeight:700,color:active.color}}>
+          ${withRoll.length?active.fmt(withRoll[withRoll.length-1].roll):'—'}
+        </div>
+        <div style=${{fontSize:10,color:C.muted}}>rolling avg</div>
+      </div>
+    </div>
+
+    <!-- chart -->
+    <div style=${{background:'rgba(255,255,255,0.02)',border:'1px solid '+C.border,borderRadius:16,padding:'16px 10px 8px',marginBottom:14}}>
+      <${DualLineChart} data=${withRoll} valueKey=${metric} rollKey="roll" color=${active.color}/>
+      <div style=${{display:'flex',gap:14,justifyContent:'center',marginTop:8}}>
+        <div style=${{display:'flex',alignItems:'center',gap:5}}>
+          <div style=${{width:14,height:2,background:active.color,borderRadius:1}}/>
+          <span style=${{fontSize:10,color:C.muted}}>Por ronda</span>
+        </div>
+        <div style=${{display:'flex',alignItems:'center',gap:5}}>
+          <div style=${{width:14,height:2,background:'rgba(255,255,255,0.4)',borderRadius:1}}/>
+          <span style=${{fontSize:10,color:C.muted}}>Media móvil ${ROLL}R</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- rounds table -->
+    <div style=${{display:'flex',flexDirection:'column',gap:6}}>
+      ${[...withRoll].reverse().map((d,i)=>html`<div key=${i} style=${{display:'flex',justifyContent:'space-between',alignItems:'center',background:'rgba(255,255,255,0.02)',borderRadius:10,padding:'9px 13px',border:'1px solid '+C.border}}>
+        <div>
+          <div style=${{fontSize:12,color:C.text}}>${d.label}</div>
+          <div style=${{fontSize:10,color:C.muted,fontFamily:'monospace'}}>${d.x}</div>
+        </div>
+        <div style=${{display:'flex',alignItems:'center',gap:10}}>
+          ${d.roll!=null&&html`<div style=${{textAlign:'right'}}>
+            <div style=${{fontSize:10,color:C.muted}}>roll</div>
+            <div style=${{fontSize:12,color:'rgba(255,255,255,0.4)',fontFamily:'monospace'}}>${active.fmt(d.roll)}</div>
+          </div>`}
+          <div style=${{fontFamily:'Georgia,serif',fontSize:18,color:active.color,fontWeight:700,minWidth:50,textAlign:'right'}}>${d[metric]!=null?active.fmt(d[metric]):'—'}</div>
+        </div>
+      </div>`)}
+    </div>
+  </div>`;
+}
+
+// ── DualLineChart (canvas): per-round + rolling avg ───────────────────────────
+function DualLineChart({data,valueKey,rollKey,color}){
+  const cvs=useRef(null);
+  useEffect(()=>{
+    if(!cvs.current||!data.length)return;
+    const c=cvs.current,ctx=c.getContext('2d');
+    c.width=c.offsetWidth*2;c.height=c.offsetHeight*2;
+    ctx.scale(2,2);
+    const w=c.offsetWidth,h=c.offsetHeight;
+    ctx.clearRect(0,0,w,h);
+    const vals=[...data.map(d=>d[valueKey]),...data.map(d=>d[rollKey])].filter(v=>v!=null);
+    if(!vals.length)return;
+    const mn=Math.min(...vals),mx=Math.max(...vals),rng=mx-mn||1;
+    const pad={l:36,r:10,t:10,b:26},pw=w-pad.l-pad.r,ph=h-pad.t-pad.b;
+    const N=data.length;
+    const px=(i)=>pad.l+pw*i/(N-1||1);
+    const py=(v)=>pad.t+ph*(1-(v-mn)/rng);
+    // grid
+    ctx.strokeStyle='rgba(255,255,255,0.05)';ctx.lineWidth=0.5;
+    for(let i=0;i<=4;i++){const y=pad.t+ph*i/4;ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(pad.l+pw,y);ctx.stroke();}
+    ctx.fillStyle='#556655';ctx.font='9px monospace';ctx.textAlign='right';
+    for(let i=0;i<=4;i++){const v=mx-rng*i/4;ctx.fillText(v.toFixed(1),pad.l-4,pad.t+ph*i/4+3);}
+    // x labels
+    ctx.textAlign='center';ctx.fillStyle='#556655';
+    data.forEach((d,i)=>{if(i%Math.ceil(N/5)===0||i===N-1)ctx.fillText(d.x,px(i),h-6);});
+    // per-round line
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.lineJoin='round';
+    ctx.beginPath();let s=false;
+    data.forEach((d,i)=>{const v=d[valueKey];if(v==null){s=false;return;}const x=px(i),y=py(v);s?ctx.lineTo(x,y):ctx.moveTo(x,y);s=true;});
+    ctx.stroke();
+    // dots
+    data.forEach((d,i)=>{const v=d[valueKey];if(v==null)return;ctx.beginPath();ctx.arc(px(i),py(v),3,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();});
+    // rolling avg dashed
+    ctx.strokeStyle='rgba(255,255,255,0.45)';ctx.lineWidth=1.5;ctx.setLineDash([5,4]);
+    ctx.beginPath();s=false;
+    data.forEach((d,i)=>{const v=d[rollKey];if(v==null){s=false;return;}const x=px(i),y=py(v);s?ctx.lineTo(x,y):ctx.moveTo(x,y);s=true;});
+    ctx.stroke();ctx.setLineDash([]);
+  },[data,valueKey,rollKey,color]);
+  return html`<canvas ref=${cvs} style=${{width:'100%',height:'180px',display:'block'}}/>`;
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+function Dashboard({rounds,benchmark,onNewRound}){
+  if(!rounds.length)return html`<div style=${{textAlign:'center',padding:'80px 20px'}}>
+    <div style=${{fontSize:56,marginBottom:18}}>⛳</div>
+    <div style=${{fontFamily:'Georgia,serif',fontSize:22,color:C.green,marginBottom:10}}>Tu Golf Tracker</div>
+    <div style=${{color:C.muted,marginBottom:24}}>Todavía no cargaste ninguna ronda. ¡Empezá ahora!</div>
+    <button onClick=${onNewRound} style=${{background:C.green,color:'#080d08',border:'none',borderRadius:12,padding:'13px 28px',fontSize:15,fontWeight:700,cursor:'pointer'}}>+ Cargar primera ronda</button>
+  </div>`;
+
+  // per-round averages — aggregate all holes across all rounds, then compute metrics
+  const allMetrics=useMemo(()=>{
+    const allHoles=rounds.flatMap(r=>r.holeData);
+    return calcMetrics(allHoles);
+  },[rounds]);
+
+  const perRound=useMemo(()=>{
+    const arr=rounds.map(r=>({m:calcMetrics(r.holeData),sg:calcSGRound(r.holeData,benchmark)})).filter(x=>x.m);
+    if(!arr.length)return null;
+    const n=arr.length;
+    const avgFn=fn=>{ const vs=arr.map(fn).filter(v=>v!=null); return vs.length?vs.reduce((a,b)=>a+b,0)/vs.length:null; };
+    return{
+      n,
+      score:       avgFn(x=>x.m.totalScore),
+      scoreToPar:  avgFn(x=>x.m.scoreToPar),
+      puttsPerHole:avgFn(x=>x.m.puttsPerHole),
+      girPct:      avgFn(x=>x.m.girPct),
+      glPct:       avgFn(x=>x.m.glPct),
+      totPen:      avgFn(x=>x.m.totPen),
+      p1:{ pct:avgFn(x=>x.m.p1?.pct), made:avgFn(x=>x.m.p1?.made), attempts:avgFn(x=>x.m.p1?.attempts) },
+      p3:{ pct:avgFn(x=>x.m.p3?.pct), made:avgFn(x=>x.m.p3?.made), attempts:avgFn(x=>x.m.p3?.attempts) },
+      p6:{ pct:avgFn(x=>x.m.p6?.pct), made:avgFn(x=>x.m.p6?.made), attempts:avgFn(x=>x.m.p6?.attempts) },
+      p10:{pct:avgFn(x=>x.m.p10?.pct),made:avgFn(x=>x.m.p10?.made),attempts:avgFn(x=>x.m.p10?.attempts)},
+      p20:{pct:avgFn(x=>x.m.p20?.pct),made:avgFn(x=>x.m.p20?.made),attempts:avgFn(x=>x.m.p20?.attempts)},
+      sgTotal:  avgFn(x=>x.sg?.total),
+      sgOtt:    avgFn(x=>x.sg?.ott),
+      sgApp150p:avgFn(x=>x.sg?.app150p),
+      sgApp150m:avgFn(x=>x.sg?.app150m),
+      sgAtg:    avgFn(x=>x.sg?.atg),
+      sgBunker: avgFn(x=>x.sg?.bunker),
+      sgPutting:avgFn(x=>x.sg?.putting),
+    };
+  },[rounds,benchmark]);
+
+  if(!perRound)return null;
+  const pr=perRound;
+  const am=allMetrics; // aggregate metrics (for ghBands, proxBands, new bool metrics)
+  const sub=`prom. ${pr.n} ronda${pr.n>1?'s':''}`;
+
+  // helper: render a bool stat as pct
+  const bPct=s=>s?pct(s.pct):null;
+  const bSub=s=>s?`${s.yes??'—'}/${s.n} hoyos`:null;
+
+  return html`<div style=${{display:'flex',flexDirection:'column',gap:22}}>
+
+    ${pr.sgTotal!=null&&html`<div>
+      <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>⚡ Strokes Gained · promedio por ronda</div>
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(2,1fr)',gap:10,marginBottom:10}}>
+        <${SGCard} label="SG Total"      value=${pr.sgTotal}   sub=${sub}/>
+        <${SGCard} label="SG Off Tee"    value=${pr.sgOtt}     sub=${sub}/>
+        <${SGCard} label="SG App +150yd" value=${pr.sgApp150p} sub=${sub}/>
+        <${SGCard} label="SG App −150yd" value=${pr.sgApp150m} sub=${sub}/>
+      </div>
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10}}>
+        <${SGCard} label="SG Around G."  value=${pr.sgAtg}     sub=${sub}/>
+        <${SGCard} label="SG Bunker"     value=${pr.sgBunker}  sub=${sub}/>
+        <${SGCard} label="SG Putting"    value=${pr.sgPutting} sub=${sub}/>
+      </div>
+    </div>`}
+
+    <div>
+      <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>Resumen · promedio por ronda</div>
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(140px,1fr))',gap:10}}>
+        <${Card} label="Rondas"       value=${pr.n}   icon="🏌️" accent=${C.text}/>
+        <${Card} label="Score prom."  value=${pr.score!=null?fmt(pr.score):null} icon="🎯" accent=${C.green} sub=${sub}/>
+        <${Card} label="vs Par"       value=${pr.scoreToPar!=null?(pr.scoreToPar>0?'+':'')+fmt(pr.scoreToPar):null} icon="📊" accent=${C.gold} sub=${sub}/>
+        <${Card} label="Putts / hoyo" value=${fmt(pr.puttsPerHole)} icon="🏳️" accent=${C.purple} sub=${sub}/>
+        <${Card} label="GIR %"        value=${pct(pr.girPct)}       icon="🟢" accent=${C.green} sub=${sub}/>
+        <${Card} label="Green Light %" value=${pct(pr.glPct)}       icon="🚦" accent=${C.gold}  sub=${sub}/>
+        <${Card} label="Penalidades"  value=${pr.totPen!=null?fmt(pr.totPen):null} icon="⚠️" accent=${C.red} sub="prom./ronda"/>
+      </div>
+    </div>
+
+    ${am&&html`<div>
+      <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>📊 Métricas de hoyo · % sobre total de hoyos</div>
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(150px,1fr))',gap:10}}>
+        <${Card} label="Scoring Zone"        value=${bPct(am.szStat)}  nsub=${bSub(am.szStat)}   icon="🎯" accent=${C.blue}/>
+        <${Card} label="Green Hit"           value=${bPct(am.ghStat)}  nsub=${bSub(am.ghStat)}   icon="🟢" accent=${C.green}/>
+        <${Card} label="GH Scoring Zone"     value=${bPct(am.ghSzStat)} nsub=${bSub(am.ghSzStat)} icon="🎯" accent=${C.gold}/>
+        <${Card} label="Putt in Regulation"  value=${bPct(am.pirStat)} nsub=${bSub(am.pirStat)}  icon="🏳️" accent=${C.purple}/>
+        <${Card} label="SZ Goal (≤3 tiros)"  value=${bPct(am.szgStat)} nsub=${bSub(am.szgStat)}  icon="🏆" accent=${C.green}/>
+      </div>
+    </div>`}
+
+    ${am?.ghBands&&html`<div>
+      <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>🎯 Green Hit % por distancia</div>
+      <div style=${{display:'flex',flexDirection:'column',gap:6}}>
+        ${am.ghBands.map(b=>b.attempts>0?html`<div key=${b.label} style=${{
+          display:'flex',alignItems:'center',gap:10,background:'rgba(255,255,255,0.02)',
+          border:'1px solid '+C.border,borderRadius:10,padding:'10px 14px'
+        }}>
+          <div style=${{fontSize:12,color:C.muted,width:80,flexShrink:0}}>${b.label}</div>
+          <div style=${{flex:1,height:6,background:'rgba(255,255,255,0.06)',borderRadius:3,overflow:'hidden'}}>
+            <div style=${{height:'100%',width:b.pct!=null?(b.pct*100)+'%':'0%',background:b.pct>=0.6?C.green:b.pct>=0.4?C.gold:C.red,borderRadius:3,transition:'width 0.4s'}}/>
+          </div>
+          <div style=${{fontSize:14,fontWeight:700,color:b.pct>=0.6?C.green:b.pct>=0.4?C.gold:C.red,fontFamily:'Georgia,serif',minWidth:44,textAlign:'right'}}>${b.pct!=null?Math.round(b.pct*100)+'%':'—'}</div>
+          <div style=${{fontSize:10,color:C.muted,minWidth:36,textAlign:'right'}}>${b.hits}/${b.attempts}</div>
+        </div>`:null)}
+      </div>
+    </div>`}
+
+    ${am?.proxBands&&html`<div>
+      <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>📏 Proximidad al hoyo post tiro al green (yds)</div>
+      <div style=${{display:'flex',flexDirection:'column',gap:6}}>
+        ${am.proxBands.map(b=>b.proxN>0?html`<div key=${b.label} style=${{
+          display:'flex',alignItems:'center',gap:10,background:'rgba(255,255,255,0.02)',
+          border:'1px solid '+C.border,borderRadius:10,padding:'10px 14px'
+        }}>
+          <div style=${{fontSize:12,color:C.muted,width:80,flexShrink:0}}>${b.label}</div>
+          <div style=${{flex:1}}/>
+          <div style=${{fontSize:14,fontWeight:700,color:C.blue,fontFamily:'Georgia,serif',minWidth:60,textAlign:'right'}}>${b.avgProx!=null?b.avgProx+' yds':'—'}</div>
+          <div style=${{fontSize:10,color:C.muted,minWidth:36,textAlign:'right'}}>${b.proxN} tiros</div>
+        </div>`:null)}
+      </div>
+    </div>`}
+
+    <div>
+      <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>Putts por distancia · prom.</div>
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(110px,1fr))',gap:10}}>
+        ${[{label:'>20 ft',b:pr.p20,accent:C.purple},{label:'10–20 ft',b:pr.p10,accent:C.blue},{label:'6–10 ft',b:pr.p6,accent:C.gold},{label:'3–6 ft',b:pr.p3,accent:C.green},{label:'<3 ft',b:pr.p1,accent:C.text}].map(({label,b,accent})=>html`
+          <${Card} key=${label} label=${label} value=${pct(b?.pct??null)} nsub=${b?.attempts?fmt(b.made)+'/'+fmt(b.attempts)+' putts':null} accent=${accent} icon="🟢"/>
+        `)}
+      </div>
+    </div>
+  </div>`;
+}
+
+
+// ── ClubsView ─────────────────────────────────────────────────────────────────
+function ClubsView({rounds}){
+  const allShots=useMemo(()=>rounds.flatMap(r=>r.holeData.flatMap(h=>(h.shots||[]).filter(s=>s.lie!=='P'))),[rounds]);
+
+  // filter state — empty set = all selected
+  const [fQuality,setFQ]=useState(new Set());   // 'good','mid','bad'
+  const [fLie,setFL]=useState(new Set());        // lie codes
+
+  const toggleQ=q=>setFQ(prev=>{const n=new Set(prev);n.has(q)?n.delete(q):n.add(q);return n;});
+  const toggleL=l=>setFL(prev=>{const n=new Set(prev);n.has(l)?n.delete(l):n.add(l);return n;});
+
+  const usedLies=[...new Set(allShots.map(s=>s.lie).filter(Boolean))].sort();
+
+  const filtered=useMemo(()=>allShots.filter(s=>{
+    if(fQuality.size>0&&!fQuality.has(s.quality||'')) return false;
+    if(fLie.size>0&&!fLie.has(s.lie||'')) return false;
+    return true;
+  }),[allShots,fQuality,fLie]);
+
+  // Per-club stats from filtered shots (only those with carry)
+  const clubStats=useMemo(()=>{
+    const byClub={};
+    filtered.forEach(s=>{
+      if(!s.club) return;
+      if(!byClub[s.club]) byClub[s.club]={carries:[],quality:{good:0,mid:0,bad:0,none:0},total:0};
+      byClub[s.club].total++;
+      const q=s.quality||'none';
+      byClub[s.club].quality[q]=(byClub[s.club].quality[q]||0)+1;
+      if(s.carry&&s.carry!==''){const c=parseFloat(s.carry);if(!isNaN(c)&&c>0)byClub[s.club].carries.push(c);}
+    });
+    return CLUBS.filter(c=>byClub[c]).map(c=>{
+      const d=byClub[c];
+      const carries=d.carries;
+      const avg=carries.length?Math.round(carries.reduce((a,b)=>a+b,0)/carries.length):null;
+      const max=carries.length?Math.max(...carries):null;
+      const min=carries.length?Math.min(...carries):null;
+      const tot=d.total;
+      const gPct=tot?Math.round(d.quality.good/tot*100):0;
+      const mPct=tot?Math.round(d.quality.mid/tot*100):0;
+      const bPct=tot?Math.round(d.quality.bad/tot*100):0;
+      return{club:c,avg,max,min,n:carries.length,total:tot,gPct,mPct,bPct};
+    });
+  },[filtered]);
+
+  const maxAvg=Math.max(1,...clubStats.filter(s=>s.avg).map(s=>s.avg));
+  const activeQ=[...fQuality];
+  const activeL=[...fLie];
+  const lieInfo={T:{label:'Tee',col:C.blue},F:{label:'Fairway',col:C.green},R:{label:'Rough',col:C.gold},B:{label:'Bunker',col:C.orange},Rc:{label:'Recovery',col:C.red},G:{label:'Green',col:C.purple}};
+
+  if(!allShots.length) return html`<div style=${{textAlign:'center',padding:'60px 20px',color:C.muted,lineHeight:1.8}}>
+    No hay golpes registrados todavía.<br/>
+    <span style=${{fontSize:11}}>Cargá golpes con palo en Mapa + SG</span>
+  </div>`;
+
+  return html`<div style=${{display:'flex',flexDirection:'column',gap:18}}>
+    <div style=${{fontFamily:'Georgia,serif',fontSize:20,color:C.green}}>🏌️ Análisis de palos</div>
+
+    <!-- Filtros -->
+    <div style=${{background:'rgba(255,255,255,0.02)',border:'1px solid '+C.border,borderRadius:14,padding:'14px 16px',display:'flex',flexDirection:'column',gap:12}}>
+      <div>
+        <div style=${{fontSize:10,letterSpacing:2,color:C.label,marginBottom:8,fontFamily:'monospace',textTransform:'uppercase'}}>Calidad del golpe</div>
+        <div style=${{display:'flex',gap:6}}>
+          ${[{code:'good',label:'👍 Good',col:C.green},{code:'mid',label:'😐 Mid',col:C.gold},{code:'bad',label:'👎 Bad',col:C.red}].map(({code,label,col})=>{
+            const on=fQuality.has(code);
+            return html`<button key=${code} onClick=${()=>toggleQ(code)} style=${{
+              padding:'7px 14px',borderRadius:20,cursor:'pointer',fontSize:12,fontWeight:on?700:400,
+              background:on?col+'33':'rgba(255,255,255,0.03)',color:on?col:C.muted,
+              border:'1px solid '+(on?col:C.border),transition:'all 0.15s'
+            }}>${label}</button>`;
+          })}
+          ${fQuality.size>0&&html`<button onClick=${()=>setFQ(new Set())} style=${{
+            padding:'7px 10px',borderRadius:20,cursor:'pointer',fontSize:11,
+            background:'none',color:C.muted,border:'1px solid '+C.border
+          }}>✕ Limpiar</button>`}
+        </div>
+      </div>
+      <div>
+        <div style=${{fontSize:10,letterSpacing:2,color:C.label,marginBottom:8,fontFamily:'monospace',textTransform:'uppercase'}}>Lie</div>
+        <div style=${{display:'flex',flexWrap:'wrap',gap:6}}>
+          ${usedLies.map(code=>{
+            const info=lieInfo[code]||{label:code,col:C.muted};
+            const on=fLie.has(code);
+            return html`<button key=${code} onClick=${()=>toggleL(code)} style=${{
+              padding:'6px 12px',borderRadius:20,cursor:'pointer',fontSize:11,fontWeight:on?700:400,
+              background:on?info.col+'22':'rgba(255,255,255,0.03)',color:on?info.col:C.muted,
+              border:'1px solid '+(on?info.col:C.border),transition:'all 0.15s'
+            }}>${info.label}</button>`;
+          })}
+          ${fLie.size>0&&html`<button onClick=${()=>setFL(new Set())} style=${{
+            padding:'6px 10px',borderRadius:20,cursor:'pointer',fontSize:11,
+            background:'none',color:C.muted,border:'1px solid '+C.border
+          }}>✕ Limpiar</button>`}
+        </div>
+      </div>
+      <div style=${{fontSize:11,color:C.muted,fontFamily:'monospace'}}>
+        ${filtered.length} golpe${filtered.length!==1?'s':''} • ${filtered.filter(s=>s.carry&&s.carry!=='').length} con carry
+        ${(fQuality.size>0||fLie.size>0)?html` <span style=${{color:C.gold}}>· filtros activos</span>`:''}
+      </div>
+    </div>
+
+    <!-- Tabla por palo -->
+    ${clubStats.length===0
+      ?html`<div style=${{textAlign:'center',padding:'30px',color:C.muted,fontSize:12}}>Ningún palo tiene datos con los filtros actuales.</div>`
+      :html`<div style=${{display:'flex',flexDirection:'column',gap:10}}>
+        ${clubStats.map(({club,avg,max,min,n,total,gPct,mPct,bPct})=>html`
+          <div key=${club} style=${{background:'rgba(255,255,255,0.02)',border:'1px solid '+C.border,borderRadius:14,padding:'14px 16px'}}>
+
+            <!-- Header row -->
+            <div style=${{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:10}}>
+              <div style=${{display:'flex',alignItems:'baseline',gap:10}}>
+                <span style=${{fontFamily:'monospace',fontSize:15,fontWeight:700,color:C.blue,minWidth:36}}>${club}</span>
+                ${avg!==null
+                  ?html`<span style=${{fontFamily:'Georgia,serif',fontSize:24,fontWeight:700,color:C.text}}>${avg}<span style=${{fontSize:11,color:C.muted,fontWeight:400}}> yd</span></span>`
+                  :html`<span style=${{fontSize:13,color:C.muted,fontStyle:'italic'}}>sin carry</span>`
+                }
+              </div>
+              <div style=${{textAlign:'right'}}>
+                <div style=${{fontSize:11,color:C.muted,fontFamily:'monospace'}}>${total} golpe${total!==1?'s':''}</div>
+                ${n>0&&html`<div style=${{fontSize:10,color:C.muted,fontFamily:'monospace'}}>${n} con carry</div>`}
+              </div>
+            </div>
+
+            <!-- Carry bar -->
+            ${avg!==null&&html`<div>
+              <div style=${{height:6,background:'rgba(255,255,255,0.05)',borderRadius:3,overflow:'hidden',marginBottom:6}}>
+                <div style=${{height:'100%',width:(avg/maxAvg*100)+'%',background:C.blue,borderRadius:3}}/>
+              </div>
+              <div style=${{display:'flex',gap:16,fontSize:10,color:C.muted,fontFamily:'monospace',marginBottom:10}}>
+                <span>min ${min} yd</span><span>max ${max} yd</span><span style=${{color:C.gold}}>±${max-min} yd</span>
+              </div>
+            </div>`}
+
+            <!-- Quality % bar -->
+            <div>
+              <div style=${{fontSize:9,letterSpacing:2,color:C.label,marginBottom:5,fontFamily:'monospace',textTransform:'uppercase'}}>Calidad (${total} golpes)</div>
+              <div style=${{display:'flex',height:18,borderRadius:6,overflow:'hidden',gap:1,marginBottom:5}}>
+                ${gPct>0&&html`<div style=${{flex:gPct,background:'rgba(74,222,128,0.5)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:9,fontWeight:700,color:C.green,minWidth:gPct>8?'auto':0}}>${gPct>8?gPct+'%':''}</div>`}
+                ${mPct>0&&html`<div style=${{flex:mPct,background:'rgba(251,191,36,0.4)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:9,fontWeight:700,color:C.gold,minWidth:mPct>8?'auto':0}}>${mPct>8?mPct+'%':''}</div>`}
+                ${bPct>0&&html`<div style=${{flex:bPct,background:'rgba(248,113,113,0.4)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:9,fontWeight:700,color:C.red,minWidth:bPct>8?'auto':0}}>${bPct>8?bPct+'%':''}</div>`}
+                ${(100-gPct-mPct-bPct)>0&&html`<div style=${{flex:100-gPct-mPct-bPct,background:'rgba(255,255,255,0.04)'}}/>` }
+              </div>
+              <div style=${{display:'flex',gap:12,fontSize:10,fontFamily:'monospace'}}>
+                <span style=${{color:C.green}}>👍 ${gPct}%</span>
+                <span style=${{color:C.gold}}>😐 ${mPct}%</span>
+                <span style=${{color:C.red}}>👎 ${bPct}%</span>
+                ${(100-gPct-mPct-bPct)>0&&html`<span style=${{color:C.muted}}>— ${100-gPct-mPct-bPct}% sin calificar</span>`}
+              </div>
+            </div>
+          </div>
+        `)}
+      </div>`
+    }
+  </div>`;
+}
+
+// ── Round Detail ──────────────────────────────────────────────────────────────
+function RoundDetail({round,benchmark,onBack,onEdit}){
+  const m=calcMetrics(round.holeData);
+  const sg=calcSGRound(round.holeData,benchmark);
+  const cell=v=>v===''||v===null||v===undefined?'—':num(v)===1?'✓':'✗';
+  const cc=v=>v===''||v===null||v===undefined?C.muted:num(v)===1?C.green:C.red;
+  return html`<div>
+    <button onClick=${onBack} style=${{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:13,marginBottom:16,padding:0}}>← Volver a rondas</button>
+    <div style=${{fontFamily:'Georgia,serif',fontSize:20,color:C.green,marginBottom:4}}>${round.course||'Sin nombre'}</div>
+    <div style=${{fontSize:12,color:C.muted,marginBottom:20}}>${round.date} · ${round.holes} hoyos${round.tee?' · Tee: '+round.tee:''}</div>
+    ${m&&html`<div style=${{display:'flex',flexDirection:'column',gap:14}}>
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10}}>
+        <${Card} label="Score" value=${m.totalScore} accent=${C.green}/>
+        <${Card} label="vs Par" value=${(m.scoreToPar>=0?'+':'')+m.scoreToPar} accent=${m.scoreToPar>0?C.red:m.scoreToPar<0?C.gold:C.green}/>
+        <${Card} label="Putts" value=${m.totalPutts} accent=${C.purple}/>
+      </div>
+      ${sg&&html`<div>
+        <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>Strokes gained vs scratch</div>
+        <div style=${{display:'grid',gridTemplateColumns:'repeat(2,1fr)',gap:8,marginBottom:8}}>
+          <${SGCard} label="SG Total" value=${sg.total}/>
+          <${SGCard} label="SG Off Tee" value=${sg.ott}/>
+          <${SGCard} label="SG App +150yd" value=${sg.app150p}/>
+          <${SGCard} label="SG App −150yd" value=${sg.app150m}/>
+        </div>
+        <div style=${{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8}}>
+          <${SGCard} label="SG Around G." value=${sg.atg}/>
+          <${SGCard} label="SG Bunker" value=${sg.bunker}/>
+          <${SGCard} label="SG Putting" value=${sg.putting}/>
+        </div>
+      </div>`}
+      <div style=${{display:'grid',gridTemplateColumns:'repeat(2,1fr)',gap:10}}>
+        <${Card} label="GIR %" value=${pct(m.girPct)} accent=${C.green} nsub=${m.girMade+'/'+m.girTotal}/>
+        <${Card} label="Green Light %" value=${pct(m.glPct)} accent=${C.gold} nsub=${m.glMade+'/'+m.glTotal}/>
+        <${Card} label="App +150yd %" value=${pct(m.app150pPct)} accent=${C.blue} nsub=${m.app150pMade+'/'+m.app150pTotal}/>
+        <${Card} label="App −150yd %" value=${pct(m.app150mPct)} accent=${C.blue} nsub=${m.app150mMade+'/'+m.app150mTotal}/>
+        <${Card} label="Scramble %" value=${pct(m.scrPct)} accent=${C.green} nsub=${m.scrMade+'/'+m.scrOpps+' opp'}/>
+        <${Card} label="Near GIR %" value=${pct(m.nearPct)} accent=${C.blue}/>
+        <${Card} label="Chips (hoyos c/2+)" value=${pct(m.multiChipPct)} accent=${C.red} nsub=${m.multiChip+'/'+m.chipSHTotal}/>
+        <${Card} label="Bunker shots" value=${m.totBnk||0} accent=${C.gold}/>
+        <${Card} label="Sacada buena %" value=${pct(m.recPct)} accent=${C.gold}/>
+        <${Card} label="Penalidades" value=${m.totPen||0} accent=${C.red}/>
+      </div>
+      <div>
+        <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>Conversión putts${m.puttSrcShots?' · pies':' · pasos'}</div>
+        <div style=${{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(100px,1fr))',gap:8}}>
+          ${[{label:'>20ft',b:m.p20,accent:C.purple},{label:'10–20ft',b:m.p10,accent:C.blue},{label:'6–10ft',b:m.p6,accent:C.gold},{label:'3–6ft',b:m.p3,accent:C.green},{label:'<3ft',b:m.p1,accent:C.text}].map(({label,b,accent})=>html`
+            <${Card} key=${label} label=${label} value=${pct(b?.pct??null)} nsub=${b?.attempts?b.made+'/'+b.attempts:null} accent=${accent}/>
+          `)}
+        </div>
+      </div>
+      <div>
+        <div style=${{fontSize:10,letterSpacing:3,color:C.green,opacity:0.7,marginBottom:10,fontFamily:'monospace',textTransform:'uppercase'}}>Detalle por hoyo</div>
+        <div style=${{overflowX:'auto'}}>
+          <table style=${{width:'100%',borderCollapse:'collapse',fontSize:12}}>
+            <thead><tr style=${{color:C.muted,textAlign:'center'}}>
+              ${['H','Par','Yds','Score','Putts','GL','App+','App−','C#','B#','SG'].map(h=>html`
+                <th key=${h} style=${{padding:'6px 4px',borderBottom:'1px solid '+C.border,fontFamily:'monospace',fontWeight:400,fontSize:10,letterSpacing:1}}>${h}</th>
+              `)}
+            </tr></thead>
+            <tbody>
+              ${round.holeData.map((h,i)=>{
+                const diff=num(h.score)&&num(h.par)?num(h.score)-num(h.par):null;
+                const sc=diff===null?C.muted:diff<0?C.gold:diff===0?C.green:diff===1?C.red:'#ff4444';
+                const hsg=calcSGHole(h.shots||[],benchmark);
+                const dispYards=h.yards||(h.shots&&h.shots[0]&&h.shots[0].dist?Math.round(parseFloat(h.shots[0].dist)):null);
+                const dispScore=h.score||(h.shots&&h.shots.length>0?h.shots.length:null);
+                const dispPutts=h.shots&&h.shots.some(s=>s.lie==='G')?h.shots.filter(s=>s.lie==='G').length:(h.putts||null);
+                return html`<tr key=${i} style=${{background:i%2===0?'rgba(255,255,255,0.01)':'transparent'}}>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:C.muted,fontFamily:'monospace'}}>${h.hole}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:C.gold}}>${h.par||'—'}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:C.muted}}>${dispYards||'—'}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:sc,fontWeight:700}}>${dispScore||'—'}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:C.text}}>${dispPutts??'—'}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:cc(h.green_light)}}>${cell(h.green_light)}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:cc(h.app_over150)}}>${cell(h.app_over150)}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:cc(h.app_under150)}}>${cell(h.app_under150)}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:C.text}}>${h.chip_shots||'—'}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:C.text}}>${h.bunker_shots||'—'}</td>
+                  <td style=${{padding:'7px 4px',textAlign:'center',color:sgCol(hsg?.total??null),fontWeight:600,fontFamily:'monospace'}}>${hsg?sgFmt(hsg.total):'—'}</td>
+                </tr>`;
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`}
+    <div style=${{marginTop:20}}>
+      <button onClick=${onEdit} style=${{width:'100%',background:'transparent',color:C.blue,border:'1px solid '+C.blue,borderRadius:12,padding:'13px',fontSize:14,cursor:'pointer'}}>✏️ Editar hoyos</button>
+    </div>
+  </div>`;
+}
+
+// ── NewRoundView ──────────────────────────────────────────────────────────────
+function NewRoundView({meta, setMeta, onStart}) {
+  return html`<div>
+    <div style=${{fontFamily:'Georgia,serif',fontSize:20,color:C.green,marginBottom:20}}>+ Nueva ronda</div>
+    <div style=${{display:'flex',flexDirection:'column',gap:14}}>
+      <div><${Lbl}>Fecha</${Lbl}><input type=date value=${meta.date} onInput=${e=>setMeta(m=>({...m,date:e.target.value}))} style=${iStyle()}/></div>
+      <div><${Lbl}>Campo</${Lbl}><input type=text value=${meta.course} onInput=${e=>setMeta(m=>({...m,course:e.target.value}))} placeholder="Nombre del campo" style=${iStyle()}/></div>
+      <div><${Lbl}>Tee</${Lbl}><input type=text value=${meta.tee} onInput=${e=>setMeta(m=>({...m,tee:e.target.value}))} placeholder="Blanco, amarillo, rojo…" style=${iStyle()}/></div>
+      <div>
+        <${Lbl}>Nro. de hoyos</${Lbl}>
+        <div style=${{display:'flex',gap:8}}>
+          ${[9,18].map(n=>html`<button key=${n} onClick=${()=>setMeta(m=>({...m,holes:n}))} style=${{
+            flex:1,padding:'12px',borderRadius:10,cursor:'pointer',fontSize:16,fontWeight:700,
+            background:meta.holes===n?C.green:'rgba(255,255,255,0.03)',
+            color:meta.holes===n?'#080d08':C.muted,
+            border:'1px solid '+(meta.holes===n?C.green:C.border),transition:'all 0.15s'
+          }}>${n}</button>`)}
+        </div>
+      </div>
+      <button onClick=${()=>onStart(null)} style=${{background:C.green,color:'#080d08',border:'none',borderRadius:12,padding:'15px',fontSize:16,fontWeight:700,cursor:'pointer',marginTop:8}}>
+        Empezar a cargar hoyos →
+      </button>
+    </div>
+  </div>`;
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+function App(){
+  const [rounds,setRounds]=useState(()=>loadRounds());
+  const [saving,setSaving]=useState(false);
+  const [view,setView]=useState('dashboard');
+  const [activeRound,setActiveRound]=useState(null);
+  const [holeIdx,setHoleIdx]=useState(0);
+  const [meta,setMeta]=useState(defRound);
+  const [delConfirm,setDelConfirm]=useState(null);
+  const [benchmark,setBmk]=useState('hcp10');
+  // keep module-level in sync
+  useEffect(()=>{_sgBenchmark=benchmark;},[benchmark]);
+
+  const persist=useCallback(nr=>{setSaving(true);saveRounds(nr);setTimeout(()=>setSaving(false),300);},[]);
+  const saveRound=r=>{const nr=rounds.find(x=>x.id===r.id)?rounds.map(x=>x.id===r.id?r:x):[r,...rounds];nr.sort((a,b)=>new Date(b.date)-new Date(a.date));setRounds(nr);persist(nr);};
+  const delRound=id=>{const nr=rounds.filter(r=>r.id!==id);setRounds(nr);persist(nr);setDelConfirm(null);setView('rounds');};
+  const startRound=(prefillHoles)=>{
+    if(!meta.date)return;
+    const id=Date.now().toString();
+    const n=parseInt(meta.holes);
+    const holeData=Array.from({length:n},(_,i)=>defHole(i+1));
+    setActiveRound({...meta,id,holeData});setHoleIdx(0);setView('enter-holes');
+  };
+  const importRef = useRef(null);
+
+  const exportData = () => {
+    const payload = {exportedAt:new Date().toISOString(), version:'golf-tracker-v1', rounds};
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `golf-tracker-${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importData = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (!data.rounds || !Array.isArray(data.rounds)) throw new Error('Formato inválido');
+        setRounds(prev => {
+          const existingIds = new Set(prev.map(r=>r.id));
+          const merged = [...prev, ...data.rounds.filter(r=>!existingIds.has(r.id))].sort((a,b)=>new Date(b.date)-new Date(a.date));
+          persist(merged);
+          return merged;
+        });
+        alert(`✅ Importado. ${data.rounds.length} ronda${data.rounds.length!==1?'s':''} cargada${data.rounds.length!==1?'s':''}.`);
+      } catch {
+        alert('❌ Archivo inválido. Importá un archivo exportado desde Golf Tracker.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const updateHole=hd=>setActiveRound(r=>({...r,holeData:r.holeData.map((h,i)=>i===holeIdx?hd:h)}));
+  const nextHole=()=>{saveRound(activeRound);if(holeIdx<activeRound.holeData.length-1)setHoleIdx(h=>h+1);else setView('round-detail');};
+  const navTo=key=>{setView(key);if(key==='new-round')setMeta(defRound());};
+  const tabs=[{key:'dashboard',label:'📊'},{key:'charts',label:'📈'},{key:'clubs',label:'🏌️'},{key:'rounds',label:'📋'},{key:'new-round',label:'+ Ronda'}];
+
+  return html`<div style=${{background:C.bg,minHeight:'100vh',color:C.text,paddingBottom:view==='enter-holes'?0:80}}>
+    <div style=${{background:'linear-gradient(180deg,#0d1a0d 0%,'+C.bg+' 100%)',borderBottom:'1px solid rgba(74,222,128,0.12)',padding:'10px 16px 8px',position:'sticky',top:0,zIndex:200}}>
+      <div style=${{maxWidth:680,margin:'0 auto'}}>
+        <div style=${{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+          <div>
+            <div style=${{display:'flex',alignItems:'center',gap:8}}><span style=${{fontSize:18}}>⛳</span><span style=${{fontFamily:'Georgia,serif',fontSize:18,color:C.green,letterSpacing:1}}>Golf Tracker</span></div>
+            <div style=${{fontSize:10,color:C.muted,letterSpacing:2,fontFamily:'monospace'}}>${rounds.length} RONDA${rounds.length!==1?'S':''}${saving?' · GUARDANDO…':''}</div>
+          </div>
+          <div style=${{display:'flex',gap:5,alignItems:'center'}}>
+            <button onClick=${exportData} title="Exportar datos" style=${{
+              background:'rgba(251,191,36,0.08)',color:C.gold,border:'1px solid rgba(251,191,36,0.2)',
+              borderRadius:8,padding:'6px 10px',cursor:'pointer',fontSize:12
+            }}>⬇️</button>
+            <button onClick=${()=>importRef.current.click()} title="Importar datos" style=${{
+              background:'rgba(96,165,250,0.08)',color:C.blue,border:'1px solid rgba(96,165,250,0.2)',
+              borderRadius:8,padding:'6px 10px',cursor:'pointer',fontSize:12
+            }}>⬆️</button>
+            <input ref=${importRef} type=file accept=".json" onChange=${importData} style=${{display:'none'}}/>
+            ${tabs.map(({key,label})=>html`<button key=${key} onClick=${()=>navTo(key)} style=${{
+              background:view===key?C.green:'transparent',color:view===key?'#080d08':C.muted,
+              border:'1px solid '+(view===key?C.green:'#2a3a2a'),borderRadius:8,padding:'6px 11px',
+              cursor:'pointer',fontSize:12,fontWeight:view===key?700:400,transition:'all 0.2s'
+            }}>${label}</button>`)}
+          </div>
+        </div>
+        <div style=${{display:'flex',alignItems:'center',gap:6,paddingTop:4,borderTop:'1px solid rgba(255,255,255,0.04)'}}>
+          <span style=${{fontSize:9,letterSpacing:2,color:C.muted,fontFamily:'monospace',whiteSpace:'nowrap'}}>SG VS</span>
+          <div style=${{display:'flex',gap:4,flexWrap:'wrap'}}>
+            ${Object.entries(HCP_LABELS).map(([k,lbl])=>html`<button key=${k} onClick=${()=>setBmk(k)} style=${{
+              padding:'3px 9px',borderRadius:12,cursor:'pointer',fontSize:10,fontWeight:benchmark===k?700:400,
+              background:benchmark===k?C.gold:'rgba(255,255,255,0.04)',
+              color:benchmark===k?'#080d08':C.muted,
+              border:'1px solid '+(benchmark===k?C.gold:'rgba(255,255,255,0.06)'),transition:'all 0.15s'
+            }}>${lbl}</button>`)}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style=${{maxWidth:680,margin:'0 auto',padding:view==='enter-holes'?'0':'20px 16px'}}>
+      ${view==='dashboard'&&html`<${Dashboard} rounds=${rounds} benchmark=${benchmark} onNewRound=${()=>navTo('new-round')}/>`}
+      ${view==='charts'&&html`<${ChartsView} rounds=${rounds} benchmark=${benchmark}/>`}
+      ${view==='clubs'&&html`<${ClubsView} rounds=${rounds}/>`}
+      ${view==='rounds'&&html`<div>
+        <div style=${{fontFamily:'Georgia,serif',fontSize:20,color:C.green,marginBottom:20}}>📋 Mis rondas</div>
+        ${rounds.length===0
+          ?html`<div style=${{color:C.muted,textAlign:'center',padding:40}}>No hay rondas todavía.</div>`
+          :html`<div style=${{display:'flex',flexDirection:'column',gap:10}}>
+            ${rounds.map(r=>{
+              const m=calcMetrics(r.holeData),sg=calcSGRound(r.holeData,benchmark);
+              const filled=r.holeData.filter(h=>num(h.score)!==null).length;
+              return html`<div key=${r.id} style=${{background:'rgba(255,255,255,0.02)',border:'1px solid '+C.border,borderRadius:14,padding:'14px 16px',cursor:'pointer'}} onClick=${()=>{setActiveRound(r);setView('round-detail');}}>
+                <div style=${{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
+                  <div>
+                    <div style=${{fontFamily:'Georgia,serif',fontSize:16,color:C.text}}>${r.course||'Sin nombre'}</div>
+                    <div style=${{fontSize:11,color:C.muted,marginTop:3}}>${r.date} · ${r.holes} hoyos${r.tee?' · '+r.tee:''}</div>
+                  </div>
+                  ${m&&html`<div style=${{fontFamily:'Georgia,serif',fontSize:24,fontWeight:700,color:m.scoreToPar>0?C.red:m.scoreToPar<0?C.gold:C.green}}>${m.totalScore}</div>`}
+                </div>
+                ${m&&html`<div style=${{display:'flex',gap:12,marginTop:8,fontSize:11,color:C.muted,flexWrap:'wrap'}}>
+                  <span>GIR ${pct(m.girPct)}</span><span>Putts ${fmt(m.puttsPerHole)}/h</span>
+                  ${sg&&html`<span style=${{color:sgCol(sg.total),fontWeight:600}}>SG ${sgFmt(sg.total)}</span>`}
+                  <span style=${{marginLeft:'auto'}}>${filled}/${r.holeData.length}h</span>
+                </div>`}
+                ${delConfirm===r.id
+                  ?html`<div style=${{display:'flex',gap:8,marginTop:10}} onClick=${e=>e.stopPropagation()}>
+                    <button onClick=${()=>delRound(r.id)} style=${{flex:1,background:'rgba(248,113,113,0.15)',color:C.red,border:'1px solid rgba(248,113,113,0.3)',borderRadius:8,padding:'8px',cursor:'pointer',fontSize:12}}>Confirmar borrar</button>
+                    <button onClick=${()=>setDelConfirm(null)} style=${{flex:1,background:'transparent',color:C.muted,border:'1px solid '+C.border,borderRadius:8,padding:'8px',cursor:'pointer',fontSize:12}}>Cancelar</button>
+                  </div>`
+                  :html`<button onClick=${e=>{e.stopPropagation();setDelConfirm(r.id);}} style=${{marginTop:8,background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:11}}>🗑️ Borrar ronda</button>`
+                }
+              </div>`;
+            })}
+          </div>`
+        }
+      </div>`}
+      ${view==='new-round'&&html`<${NewRoundView}
+        meta=${meta} setMeta=${setMeta}
+        onStart=${startRound}
+      />`}
+      ${view==='enter-holes'&&activeRound&&html`<${HoleEntry}
+        round=${activeRound} holeIdx=${holeIdx} setHoleIdx=${setHoleIdx}
+        onUpdate=${updateHole} onNext=${nextHole}
+        onPrev=${()=>{if(holeIdx>0)setHoleIdx(h=>h-1);}}
+        onSummary=${()=>{setView('round-detail');setActiveRound(rounds.find(r=>r.id===activeRound.id)||activeRound);}}
+      />`}
+      ${view==='round-detail'&&activeRound&&html`<${RoundDetail}
+        round=${rounds.find(r=>r.id===activeRound.id)||activeRound}
+        benchmark=${benchmark}
+        onBack=${()=>setView('rounds')}
+        onEdit=${()=>{setHoleIdx(0);setView('enter-holes');}}
+      />`}
+    </div>
+  </div>`;
+}
+
+render(html`<${App}/>`, document.getElementById('app'));
+</script>
+</body>
+</html>

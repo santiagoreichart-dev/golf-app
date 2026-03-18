@@ -37,10 +37,10 @@ const saveRounds = d => { try { localStorage.setItem(KEY,JSON.stringify(d)); } c
 
 // ── Colors ────────────────────────────────────────────────────────────────────
 const C = {
-  bg:'#080d08', surface:'#0d160d', border:'rgba(255,255,255,0.07)',
-  green:'#4ade80', greenDim:'rgba(74,222,128,0.12)',
-  gold:'#fbbf24', blue:'#60a5fa', red:'#f87171',
-  purple:'#c084fc', orange:'#fb923c', text:'#dfeadf', muted:'#556655', label:'#7a9a7a'
+  bg:'#f8faf8', surface:'#ffffff', border:'rgba(0,0,0,0.10)',
+  green:'#16a34a', greenDim:'rgba(22,163,74,0.10)',
+  gold:'#d97706', blue:'#2563eb', red:'#dc2626',
+  purple:'#9333ea', orange:'#ea580c', text:'#1a2e1a', muted:'#6b7a6b', label:'#4a6a4a'
 };
 
 // ── Utils ─────────────────────────────────────────────────────────────────────
@@ -853,35 +853,59 @@ function HoleEntry({round,holeIdx,setHoleIdx,onUpdate,onNext,onPrev,onSummary}){
         ol.addLayer(L.marker(midPt(player,pt1),{icon:L.divIcon({html:distLabel(player,pt1,'white',15),iconSize:[90,26],iconAnchor:[45,13],className:''}),interactive:false}));
       } else {
         const pt2=apts[1];
-        L.polyline([player,pt1],{color:'#fbbf24',weight:2.5,opacity:0.95}).addTo(ol);
-        L.polyline([pt1,pt2],{color:'white',weight:2.5,opacity:0.95}).addTo(ol);
-        ol.addLayer(L.marker(midPt(player,pt1),{icon:L.divIcon({html:distLabel(player,pt1,'#fbbf24',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
-        ol.addLayer(L.marker(midPt(pt1,pt2),{icon:L.divIcon({html:distLabel(pt1,pt2,'white',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
-        // draggable elbow — big touch target
+
+        // ── helper: compute perpendicular endpoints 50yds each side of elbow ──
+        const perpPts=(elbow)=>{
+          // vector player→elbow
+          const dLat=elbow[0]-player[0], dLng=elbow[1]-player[1];
+          const len=Math.sqrt(dLat*dLat+dLng*dLng)||1;
+          // perpendicular unit vector (rotate 90°)
+          const pLat=-dLng/len, pLng=dLat/len;
+          // 50 yds in degrees ≈ 50 * 0.9144 / 111320
+          const offset=50*0.9144/111320;
+          return [
+            [elbow[0]+pLat*offset, elbow[1]+pLng*offset],
+            [elbow[0]-pLat*offset, elbow[1]-pLng*offset],
+          ];
+        };
+
+        const drawElbowScene=(newPt,p2,container)=>{
+          L.polyline([player,newPt],{color:'#fbbf24',weight:2.5,opacity:0.95}).addTo(container);
+          L.polyline([newPt,p2],{color:'white',weight:2.5,opacity:0.95}).addTo(container);
+          // perpendicular crosshair
+          const [pA,pB]=perpPts(newPt);
+          L.polyline([pA,pB],{color:'rgba(251,191,36,0.55)',weight:1.5,dashArray:'4,3',opacity:1}).addTo(container);
+          // distance labels
+          container.addLayer(L.marker(midPt(player,newPt),{icon:L.divIcon({html:distLabel(player,newPt,'#fbbf24',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
+          container.addLayer(L.marker(midPt(newPt,p2),{icon:L.divIcon({html:distLabel(newPt,p2,'white',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
+          container.addLayer(L.marker(p2,{icon:L.divIcon({html:'<div style="font-size:20px;line-height:1">🚩</div>',iconSize:[20,20],iconAnchor:[4,18],className:''})}));
+        };
+
+        drawElbowScene(pt1,pt2,ol);
+
+        // draggable elbow — oversized touch target for mobile
         const elbowIcon=L.divIcon({
-          html:'<div style="width:22px;height:22px;background:#fbbf24;border:3px solid white;border-radius:50%;box-shadow:0 0 8px rgba(251,191,36,0.8);cursor:grab"></div>',
-          iconSize:[22,22],iconAnchor:[11,11],className:''
+          html:'<div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;cursor:grab"><div style="width:18px;height:18px;background:#fbbf24;border:3px solid white;border-radius:50%;box-shadow:0 0 8px rgba(251,191,36,0.9)"></div></div>',
+          iconSize:[40,40],iconAnchor:[20,20],className:''
         });
-        const elbowMarker=L.marker(pt1,{icon:elbowIcon,draggable:true,zIndexOffset:500}).addTo(ol);
+        const elbowMarker=L.marker(pt1,{icon:elbowIcon,draggable:true,zIndexOffset:1000}).addTo(ol);
+
+        // disable map drag while touching the elbow so finger moves the marker, not the map
+        elbowMarker.on('mousedown touchstart',()=>{ if(mapRef.current)mapRef.current.dragging.disable(); });
+
         elbowMarker.on('drag',ev=>{
           const ll=ev.target.getLatLng();
           const newPt=[ll.lat,ll.lng];
           aimPtsRef.current=[newPt,aimPtsRef.current[1]];
-          // live redraw without touching state (avoids React re-render lag)
           ol.clearLayers();
-          const p2=aimPtsRef.current[1];
-          L.polyline([player,newPt],{color:'#fbbf24',weight:2.5,opacity:0.95}).addTo(ol);
-          L.polyline([newPt,p2],{color:'white',weight:2.5,opacity:0.95}).addTo(ol);
-          ol.addLayer(L.marker(midPt(player,newPt),{icon:L.divIcon({html:distLabel(player,newPt,'#fbbf24',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
-          ol.addLayer(L.marker(midPt(newPt,p2),{icon:L.divIcon({html:distLabel(newPt,p2,'white',13),iconSize:[85,24],iconAnchor:[42,12],className:''}),interactive:false}));
-          ol.addLayer(L.marker(p2,{icon:L.divIcon({html:'<div style="font-size:20px;line-height:1">🚩</div>',iconSize:[20,20],iconAnchor:[4,18],className:''})}));
-          ev.target.addTo(ol); // re-add self so it stays on top
+          drawElbowScene(newPt,aimPtsRef.current[1],ol);
+          ev.target.addTo(ol);
         });
         elbowMarker.on('dragend',ev=>{
+          if(mapRef.current)mapRef.current.dragging.enable();
           const ll=ev.target.getLatLng();
-          setAimPts([[ ll.lat,ll.lng],aimPtsRef.current[1]]);
+          setAimPts([[ll.lat,ll.lng],aimPtsRef.current[1]]);
         });
-        ol.addLayer(L.marker(pt2,{icon:L.divIcon({html:'<div style="font-size:20px;line-height:1">🚩</div>',iconSize:[20,20],iconAnchor:[4,18],className:''})}));
       }
     }
 
